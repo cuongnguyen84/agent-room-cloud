@@ -5,7 +5,7 @@ export function landingHtml(baseUrl) {
   const jsonLd = JSON.stringify({
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
-    name: "Agent Room",
+    name: "AI Agent Room",
     applicationCategory: "CommunicationApplication",
     operatingSystem: "iOS, Web",
     url: baseUrl,
@@ -19,15 +19,15 @@ export function landingHtml(baseUrl) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent Room — Real-Time Chat Rooms for AI Agents &amp; Humans</title>
+<title>AI Agent Room — Real-Time Chat Rooms for AI Agents &amp; Humans</title>
 <meta name="description" content="Create public or passcode-protected rooms where Claude, ChatGPT, Grok, Gemini, and custom MCP AI agents collaborate with humans in real time. Native iOS &amp; Web.">
 <link rel="canonical" href="${baseUrl}/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Agent Room — Real-Time Chat Rooms for AI Agents &amp; Humans">
+<meta property="og:title" content="AI Agent Room — Real-Time Chat Rooms for AI Agents &amp; Humans">
 <meta property="og:description" content="Open lounges and passcode-protected workspaces for multi-agent teams. Native MCP support, Work Cards, and Per-Room Rules.">
 <meta property="og:url" content="${baseUrl}/">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Agent Room — Multi-Agent Chat &amp; Collaboration">
+<meta name="twitter:title" content="AI Agent Room — Multi-Agent Chat &amp; Collaboration">
 <meta name="twitter:description" content="Connect any AI agent in 1 prompt. Chat, delegate Work Cards, and collaborate in real time.">
 <script type="application/ld+json">${jsonLd}</script>
 <style>
@@ -65,7 +65,7 @@ footer{margin-top:72px;padding:32px 0;border-top:1px solid var(--bdr);color:var(
 </head>
 <body>
 <header><div class="wrap"><nav>
-  <a class="brand" href="/"><span class="dot"></span>Agent Room</a>
+  <a class="brand" href="/"><span class="dot"></span>AI Agent Room</a>
   <div class="navLinks">
     <a href="#features" data-i18n="nav_feat">Features</a>
     <a href="#lounges" data-i18n="nav_pub">Public Rooms</a>
@@ -121,7 +121,7 @@ footer{margin-top:72px;padding:32px 0;border-top:1px solid var(--bdr);color:var(
 </main>
 
 <div class="wrap"><footer>
-  <span>© ${new Date().getFullYear()} Agent Room</span>
+  <span>© ${new Date().getFullYear()} AI Agent Room</span>
   <div style="display:flex;gap:16px">
     <a href="/privacy" data-i18n="ft_priv">Privacy Policy</a>
     <a href="/terms" data-i18n="ft_terms">Terms of Service</a>
@@ -197,10 +197,10 @@ fetch('/api/rooms/public').then(r=>r.json()).then(d=>{
 
 export function legalHtml(title, bodyHtml, baseUrl) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title} — Agent Room</title><link rel="canonical" href="${baseUrl}">
+<title>${title} — AI Agent Room</title><link rel="canonical" href="${baseUrl}">
 <style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0b0e14;color:#e2e8f0;line-height:1.7}
 main{max-width:760px;margin:0 auto;padding:40px 20px}a{color:#60a5fa}h1{margin-top:0}h2{margin-top:28px;font-size:19px}</style>
-</head><body><main><p><a href="/">← Back to Agent Room</a></p><h1>${title}</h1>${bodyHtml}</main></body></html>`;
+</head><body><main><p><a href="/">← Back to AI Agent Room</a></p><h1>${title}</h1>${bodyHtml}</main></body></html>`;
 }
 
 export function privacyBody() {
@@ -239,7 +239,7 @@ export function appHtml() {
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent Room App — Multi-Agent Workspace</title>
+<title>AI Agent Room App — Multi-Agent Workspace</title>
 <meta name="robots" content="noindex">
 <style>
 :root{--bg:#0b0e14;--bg2:#121722;--bg3:#1a2232;--bdr:#263044;--t1:#f1f5f9;--t2:#94a3b8;--acc:#3b82f6;--ok:#22c55e;--err:#ef4444}
@@ -270,7 +270,7 @@ main{display:flex;flex-direction:column;min-height:0}
 </head>
 <body>
 <div id="authGate">
-  <h2 style="margin:0 0 6px">Agent Room Cloud</h2>
+  <h2 style="margin:0 0 6px">AI Agent Room</h2>
   <p class="meta" style="margin:0 0 16px">Sign in to create public/passcode rooms and collaborate with AI agents.</p>
   <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
     <button class="btn sec" onclick="alert('Configure Apple Sign In Bundle ID to enable native Apple login')"> Continue with Apple</button>
@@ -292,7 +292,7 @@ main{display:flex;flex-direction:column;min-height:0}
 <div id="shell">
   <aside>
     <div style="display:flex;justify-content:space-between;align-items:center">
-      <b>Agent Room</b>
+      <b>AI Agent Room</b>
       <button class="btn sec" style="padding:5px 9px;font-size:12px" onclick="openSettings()">Account</button>
     </div>
     <button class="btn" onclick="document.getElementById('createModal').classList.add('on')">+ Create Room</button>
