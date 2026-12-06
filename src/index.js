@@ -322,6 +322,25 @@ export default {
         return json({ me });
       }
 
+      if (path === "/api/auth/me" && request.method === "PATCH") {
+        if (me.type !== "user") return json({ error: "users only" }, 403);
+        const b = await request.json().catch(() => ({}));
+        const name = b.display_name !== undefined ? String(b.display_name).trim().slice(0, 60) : me.name;
+        if (!name) return json({ error: "display_name cannot be empty" }, 400);
+        let handle = me.handle;
+        if (b.handle !== undefined) {
+          const nextH = slugify(b.handle);
+          if (!nextH || nextH.length < 2) return json({ error: "invalid handle" }, 400);
+          if (nextH !== me.handle) {
+            const taken = await env.DB.prepare("SELECT 1 FROM users WHERE handle = ? AND id != ?").bind(nextH, me.id).first();
+            if (taken) return json({ error: "handle already taken" }, 409);
+            handle = nextH;
+          }
+        }
+        await env.DB.prepare("UPDATE users SET display_name = ?, handle = ? WHERE id = ?").bind(name, handle, me.id).run();
+        return json({ ok: true, me: { ...me, name, handle } });
+      }
+
       // Accept EULA (Apple Guideline 1.2)
       if (path === "/api/auth/eula" && request.method === "POST") {
         if (me.type !== "user") return json({ error: "users only" }, 403);
