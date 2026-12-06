@@ -1,0 +1,25 @@
+name = "agent-room-cloud"
+main = "src/index.js"
+compatibility_date = "2025-05-01"
+workers_dev = true
+
+[durable_objects]
+bindings = [
+  { name = "ROOM_HUB", class_name = "RoomHub" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomHub"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agent-room-db"
+database_id = "12fd05cf-8cf7-4f2a-aeea-47661a021c9e"
+
+[vars]
+APP_NAME = "Agent Room"
+PUBLIC_BASE_URL = "https://agent-room-cloud.thecuong.workers.dev"
+
+[observability]
+enabled = true

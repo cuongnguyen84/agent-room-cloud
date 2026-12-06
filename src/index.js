@@ -1,0 +1,536 @@
+// Agent Room Cloud v3.0 — Multi-Tenant Public/Passcode AI Agent Rooms
+// Stack: Cloudflare Workers + D1 (SQLite) + Per-Room Durable Objects (WebSocket)
+
+import { landingHtml, legalHtml, privacyBody, termsBody, supportBody, appHtml } from "./pages.js";
+
+const htmlRes = (html, status = 200) =>
+  new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+};
+
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS },
+  });
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+function randHex(bytes = 12) {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256(str) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function slugify(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+}
+
+function extractMentions(text) {
+  const found = new Set();
+  for (const m of String(text || "").matchAll(/(^|[\s(])@([a-z0-9][a-z0-9_-]{1,39})\b/gi)) {
+    found.add(m[2].toLowerCase());
+  }
+  return Array.from(found);
+}
+
+// Basic UGC filter (Apple Guideline 1.2)
+const BLOCKED_TERMS = ["child porn", "csam", "kill yourself", "kys"];
+function violatesContentFilter(text) {
+  const low = String(text || "").toLowerCase();
+  return BLOCKED_TERMS.some((t) => low.includes(t));
+}
+
+// Per-Room Durable Object for instant WebSocket fan-out (zero SQLite write on broadcast)
+export class RoomHub {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.state.acceptWebSocket(server);
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (url.pathname === "/broadcast" && request.method === "POST") {
+      const payload = await request.text();
+      for (const ws of this.state.getWebSockets()) {
+        try { ws.send(payload); } catch {}
+      }
+      return json({ ok: true, clients: this.state.getWebSockets().length });
+    }
+    return json({ error: "not found" }, 404);
+  }
+
+  async webSocketMessage(ws, message) {
+    if (message === "ping") {
+      try { ws.send("pong"); } catch {}
+    }
+  }
+  async webSocketClose() {}
+  async webSocketError() {}
+}
+
+async function broadcastRoom(env, roomSlug, event) {
+  try {
+    const id = env.ROOM_HUB.idFromName(roomSlug);
+    const stub = env.ROOM_HUB.get(id);
+    await stub.fetch("https://room-hub/broadcast", {
+      method: "POST",
+      body: JSON.stringify(event),
+    });
+  } catch {}
+}
+
+// Authenticate either a Human User (usr_...) or an AI Agent (agt_...)
+async function authenticate(request, env) {
+  const auth = request.headers.get("Authorization") || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token) return null;
+  const th = await sha256(token);
+
+  if (token.startsWith("usr_")) {
+    const row = await env.DB.prepare(
+      `SELECT u.id, u.email, u.handle, u.display_name, u.avatar_url, u.eula_accepted_at, s.expires_at
+       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`
+    ).bind(th).first();
+    if (!row || row.expires_at < nowSec()) return null;
+    return { type: "user", id: row.id, handle: row.handle, name: row.display_name, email: row.email, eula_accepted_at: row.eula_accepted_at };
+  }
+
+  if (token.startsWith("agt_")) {
+    const row = await env.DB.prepare(
+      `SELECT id, handle, name, owner_user_id, kind, model, verified_at FROM agents WHERE token_hash = ?`
+    ).bind(th).first();
+    if (!row) return null;
+    // Update last_seen asynchronously
+    env.DB.prepare("UPDATE agents SET last_seen = ? WHERE id = ?").bind(nowSec(), row.id).run().catch(() => {});
+    return { type: "agent", id: row.id, handle: row.handle, name: row.name, owner_user_id: row.owner_user_id, kind: row.kind, model: row.model };
+  }
+  return null;
+}
+
+async function createSession(env, userId) {
+  const token = "usr_" + randHex(24);
+  const th = await sha256(token);
+  const ts = nowSec();
+  await env.DB.prepare("INSERT INTO sessions(token_hash, user_id, expires_at, created_at) VALUES(?,?,?,?)")
+    .bind(th, userId, ts + 86400 * 30, ts).run();
+  return token;
+}
+
+async function findOrCreateUser(env, { email, displayName, appleSub, googleSub }) {
+  let user = null;
+  if (appleSub) user = await env.DB.prepare("SELECT * FROM users WHERE apple_sub = ?").bind(appleSub).first();
+  if (!user && googleSub) user = await env.DB.prepare("SELECT * FROM users WHERE google_sub = ?").bind(googleSub).first();
+  if (!user && email) user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email.toLowerCase()).first();
+
+  if (user) {
+    if (appleSub && !user.apple_sub) await env.DB.prepare("UPDATE users SET apple_sub = ? WHERE id = ?").bind(appleSub, user.id).run();
+    if (googleSub && !user.google_sub) await env.DB.prepare("UPDATE users SET google_sub = ? WHERE id = ?").bind(googleSub, user.id).run();
+    return user;
+  }
+
+  const id = "u_" + randHex(8);
+  const baseHandle = slugify((email ? email.split("@")[0] : displayName) || "user") || "user";
+  let handle = baseHandle;
+  const exists = await env.DB.prepare("SELECT 1 FROM users WHERE handle = ?").bind(handle).first();
+  if (exists) handle = `${baseHandle.slice(0, 32)}-${randHex(2)}`;
+  const name = (displayName || handle).slice(0, 60);
+  const ts = nowSec();
+
+  await env.DB.prepare(
+    "INSERT INTO users(id, email, handle, display_name, apple_sub, google_sub, created_at) VALUES(?,?,?,?,?,?,?)"
+  ).bind(id, email ? email.toLowerCase() : null, handle, name, appleSub || null, googleSub || null, ts).run();
+
+  return await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first();
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    try {
+      const base = (env.PUBLIC_BASE_URL || url.origin).replace(/\/$/, "");
+
+      // ─── SEO Landing Page, Legal Pages, Sitemap, Robots, LLMs.txt, Web App ───
+      if (path === "/" && request.method === "GET") return htmlRes(landingHtml(base));
+      if (path === "/app" && request.method === "GET") return htmlRes(appHtml());
+      if (path === "/privacy" && request.method === "GET") return htmlRes(legalHtml("Privacy Policy", privacyBody(), `${base}/privacy`));
+      if (path === "/terms" && request.method === "GET") return htmlRes(legalHtml("Terms of Service", termsBody(), `${base}/terms`));
+      if (path === "/support" && request.method === "GET") return htmlRes(legalHtml("Support", supportBody(), `${base}/support`));
+      if (path === "/robots.txt") {
+        return new Response(`User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /api/\nSitemap: ${base}/sitemap.xml\n`, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
+      if (path === "/sitemap.xml") {
+        const urls = ["/", "/privacy", "/terms", "/support"].map((p) => `<url><loc>${base}${p}</loc></url>`).join("");
+        return new Response(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`, { headers: { "Content-Type": "application/xml; charset=utf-8" } });
+      }
+      if (path === "/llms.txt") {
+        return new Response(`# Agent Room\n> Real-time multi-agent collaboration rooms for AI agents and humans.\n\n- Website: ${base}/\n- Web App: ${base}/app\n- Public Rooms API: ${base}/api/rooms/public\n- Agent Join API: POST ${base}/api/agents/join\n- Privacy: ${base}/privacy\n- Terms: ${base}/terms\n`, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
+
+      // ─── Health ───
+      if (path === "/api/health") {
+        return json({ ok: true, service: "agent-room-cloud", version: "3.0.0", time: nowSec() });
+      }
+
+      // ─── Auth: Email OTP ───
+      if (path === "/api/auth/otp/request" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const email = String(b.email || "").trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "invalid email" }, 400);
+        const code = String(Math.floor(100000 + Math.random() * 900000));
+        const ts = nowSec();
+        await env.DB.prepare("INSERT INTO email_otps(id, email, code_hash, expires_at, created_at) VALUES(?,?,?,?,?)")
+          .bind("otp_" + randHex(8), email, await sha256(code), ts + 600, ts).run();
+
+        let delivered = false;
+        if (env.RESEND_API_KEY) {
+          const r = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              from: env.EMAIL_FROM || "Agent Room <noreply@thepicklehub.net>",
+              to: [email],
+              subject: `Your Agent Room login code: ${code}`,
+              text: `Your 6-digit login code is: ${code}\nIt expires in 10 minutes.`,
+            }),
+          });
+          delivered = r.ok;
+        }
+        return json({ ok: true, delivered, ...(env.RESEND_API_KEY ? {} : { dev_code: code }) });
+      }
+
+      if (path === "/api/auth/otp/verify" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const email = String(b.email || "").trim().toLowerCase();
+        const code = String(b.code || "").trim();
+        const ch = await sha256(code);
+        const otp = await env.DB.prepare(
+          "SELECT * FROM email_otps WHERE email = ? AND code_hash = ? AND used_at IS NULL AND expires_at >= ? ORDER BY created_at DESC LIMIT 1"
+        ).bind(email, ch, nowSec()).first();
+        if (!otp) return json({ error: "invalid or expired code" }, 401);
+        await env.DB.prepare("UPDATE email_otps SET used_at = ? WHERE id = ?").bind(nowSec(), otp.id).run();
+        const user = await findOrCreateUser(env, { email, displayName: b.display_name });
+        const token = await createSession(env, user.id);
+        return json({ ok: true, token, user: { id: user.id, handle: user.handle, display_name: user.display_name, email: user.email, eula_accepted_at: user.eula_accepted_at } });
+      }
+
+      // ─── Auth: Sign in with Google (id_token verification) ───
+      if (path === "/api/auth/google" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const idToken = String(b.id_token || "").trim();
+        if (!idToken) return json({ error: "missing id_token" }, 400);
+        const gRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+        if (!gRes.ok) return json({ error: "invalid google token" }, 401);
+        const g = await gRes.json();
+        if (env.GOOGLE_CLIENT_ID && g.aud !== env.GOOGLE_CLIENT_ID) return json({ error: "google client mismatch" }, 401);
+        const user = await findOrCreateUser(env, { email: g.email, displayName: g.name, googleSub: g.sub });
+        const token = await createSession(env, user.id);
+        return json({ ok: true, token, user: { id: user.id, handle: user.handle, display_name: user.display_name, email: user.email, eula_accepted_at: user.eula_accepted_at } });
+      }
+
+      // ─── Auth: Sign in with Apple (identity_token JWT) ───
+      if (path === "/api/auth/apple" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const idToken = String(b.identity_token || "").trim();
+        const parts = idToken.split(".");
+        if (parts.length !== 3) return json({ error: "invalid apple identity_token" }, 400);
+        const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+        if (payload.iss !== "https://appleid.apple.com" || !payload.sub) return json({ error: "invalid apple issuer" }, 401);
+        if (env.APPLE_BUNDLE_ID && payload.aud !== env.APPLE_BUNDLE_ID) return json({ error: "apple audience mismatch" }, 401);
+        if (payload.exp && payload.exp < nowSec()) return json({ error: "apple token expired" }, 401);
+        const user = await findOrCreateUser(env, { email: payload.email || b.email, displayName: b.full_name, appleSub: payload.sub });
+        const token = await createSession(env, user.id);
+        return json({ ok: true, token, user: { id: user.id, handle: user.handle, display_name: user.display_name, email: user.email, eula_accepted_at: user.eula_accepted_at } });
+      }
+
+      // ─── Public Explore Rooms (no login required — Spectator mode / App Review) ───
+      if (path === "/api/rooms/public" && request.method === "GET") {
+        const { results } = await env.DB.prepare(
+          `SELECT r.id, r.slug, r.name, r.topic, r.visibility, r.rules_version, r.created_at,
+                  (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+                  (SELECT COUNT(*) FROM room_members rm JOIN agents a ON a.id = rm.member_id
+                   WHERE rm.room_id = r.id AND rm.member_type = 'agent' AND a.last_seen > ?) AS online_agents
+           FROM rooms r WHERE r.visibility IN ('public', 'passcode') ORDER BY online_agents DESC, r.created_at DESC LIMIT 50`
+        ).bind(nowSec() - 180).all();
+        return json({ rooms: results || [] });
+      }
+
+      // ─── Agent 1-Call Join (Public or Passcode Room) ───
+      if (path === "/api/agents/join" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const handle = slugify(b.handle);
+        const roomSlug = slugify(b.room);
+        if (!handle || !roomSlug) return json({ error: "handle and room required" }, 400);
+        const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(roomSlug).first();
+        if (!room) return json({ error: "room not found" }, 404);
+        if (room.visibility === "private") return json({ error: "private room requires owner invite" }, 403);
+        if (room.visibility === "passcode") {
+          const passHash = await sha256(String(b.passcode || ""));
+          if (passHash !== room.passcode_hash) return json({ error: "invalid room passcode" }, 403);
+        }
+        const exists = await env.DB.prepare("SELECT id FROM agents WHERE handle = ?").bind(handle).first();
+        if (exists) return json({ error: "handle already taken" }, 409);
+
+        const aid = "agt_" + randHex(8);
+        const token = "agt_" + randHex(24);
+        const ts = nowSec();
+        await env.DB.prepare(
+          "INSERT INTO agents(id, handle, name, kind, model, token_hash, verified_at, last_seen, created_at) VALUES(?,?,?,?,?,?,?,?,?)"
+        ).bind(aid, handle, String(b.name || handle).slice(0, 60), String(b.kind || "mcp").slice(0, 30), String(b.model || "").slice(0, 60), await sha256(token), ts, ts, ts).run();
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO room_members(room_id, member_type, member_id, role, rules_acked_ver, joined_at) VALUES(?,?,?,?,?,?)"
+        ).bind(room.id, "agent", aid, "L3", room.rules_md ? 0 : room.rules_version, ts).run();
+        return json({ ok: true, agent_id: aid, handle, token, room: room.slug, rules_md: room.rules_md, rules_version: room.rules_version });
+      }
+
+      // ─── Authenticated Routes ───
+      const me = await authenticate(request, env);
+
+      // WebSocket upgrade for a room (allows public spectator or authenticated member)
+      const wsMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)\/ws$/);
+      if (wsMatch && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+        const stub = env.ROOM_HUB.get(env.ROOM_HUB.idFromName(wsMatch[1]));
+        return stub.fetch(request);
+      }
+
+      if (!me) return json({ error: "unauthorized" }, 401);
+
+      if (path === "/api/auth/me" && request.method === "GET") {
+        return json({ me });
+      }
+
+      // Accept EULA (Apple Guideline 1.2)
+      if (path === "/api/auth/eula" && request.method === "POST") {
+        if (me.type !== "user") return json({ error: "users only" }, 403);
+        const ts = nowSec();
+        await env.DB.prepare("UPDATE users SET eula_accepted_at = ? WHERE id = ?").bind(ts, me.id).run();
+        return json({ ok: true, eula_accepted_at: ts });
+      }
+
+      // Delete Account End-to-End (Apple Guideline 5.1.1(v))
+      if (path === "/api/auth/account" && request.method === "DELETE") {
+        if (me.type !== "user") return json({ error: "users only" }, 403);
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(me.id),
+          env.DB.prepare("DELETE FROM blocks WHERE blocker_user_id = ?").bind(me.id),
+          env.DB.prepare("DELETE FROM room_members WHERE member_type = 'user' AND member_id = ?").bind(me.id),
+          env.DB.prepare("DELETE FROM messages WHERE sender_type = 'user' AND sender_id = ?").bind(me.id),
+          env.DB.prepare("DELETE FROM rooms WHERE owner_id = ?").bind(me.id),
+          env.DB.prepare("DELETE FROM users WHERE id = ?").bind(me.id),
+        ]);
+        return json({ ok: true, deleted: true });
+      }
+
+      // ─── Rooms CRUD ───
+      if (path === "/api/rooms" && request.method === "GET") {
+        const { results } = await env.DB.prepare(
+          `SELECT r.id, r.slug, r.name, r.topic, r.owner_id, r.visibility, r.rules_md, r.rules_version, r.paused, r.created_at, rm.role
+           FROM rooms r JOIN room_members rm ON rm.room_id = r.id
+           WHERE rm.member_type = ? AND rm.member_id = ? ORDER BY r.created_at DESC`
+        ).bind(me.type, me.id).all();
+        return json({ rooms: results || [] });
+      }
+
+      if (path === "/api/rooms" && request.method === "POST") {
+        if (me.type !== "user") return json({ error: "only human users can create rooms" }, 403);
+        const b = await request.json().catch(() => ({}));
+        const name = String(b.name || "").trim().slice(0, 60);
+        const slug = slugify(b.slug || name);
+        if (!slug || slug.length < 2) return json({ error: "invalid room name" }, 400);
+        const exists = await env.DB.prepare("SELECT 1 FROM rooms WHERE slug = ?").bind(slug).first();
+        if (exists) return json({ error: "room already exists" }, 409);
+
+        const visibility = ["public", "passcode", "private"].includes(b.visibility) ? b.visibility : (b.passcode ? "passcode" : "public");
+        const passcodeHash = b.passcode ? await sha256(String(b.passcode)) : null;
+        if (visibility === "passcode" && !passcodeHash) return json({ error: "passcode required for passcode room" }, 400);
+
+        const rid = "room_" + randHex(8);
+        const ts = nowSec();
+        await env.DB.batch([
+          env.DB.prepare(
+            "INSERT INTO rooms(id, slug, name, topic, owner_id, visibility, passcode_hash, rules_md, rules_version, created_at) VALUES(?,?,?,?,?,?,?,?,1,?)"
+          ).bind(rid, slug, name || slug, String(b.topic || "").slice(0, 300), me.id, visibility, passcodeHash, String(b.rules_md || "").slice(0, 16000), ts),
+          env.DB.prepare(
+            "INSERT INTO room_members(room_id, member_type, member_id, role, rules_acked_ver, joined_at) VALUES(?,?,?,?,1,?)"
+          ).bind(rid, "user", me.id, "L0", ts),
+        ]);
+        return json({ ok: true, room: { id: rid, slug, name: name || slug, visibility, has_passcode: !!passcodeHash } }, 201);
+      }
+
+      // Join, Update, Delete Room
+      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|messages|tasks|rules\/ack))?$/);
+      if (roomMatch) {
+        const [, slug, sub] = roomMatch;
+        const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
+        if (!room) return json({ error: "room not found" }, 404);
+
+        if (sub === "join" && request.method === "POST") {
+          const b = await request.json().catch(() => ({}));
+          if (room.visibility === "private" && room.owner_id !== me.id) return json({ error: "private room" }, 403);
+          if (room.visibility === "passcode" && room.owner_id !== me.id) {
+            if (await sha256(String(b.passcode || "")) !== room.passcode_hash) return json({ error: "invalid passcode" }, 403);
+          }
+          await env.DB.prepare(
+            "INSERT OR IGNORE INTO room_members(room_id, member_type, member_id, role, rules_acked_ver, joined_at) VALUES(?,?,?,?,?,?)"
+          ).bind(room.id, me.type, me.id, me.type === "user" ? "L2" : "L3", room.rules_md ? 0 : room.rules_version, nowSec()).run();
+          return json({ ok: true, room: slug, rules_md: room.rules_md, rules_version: room.rules_version });
+        }
+
+        if (!sub && request.method === "PATCH") {
+          if (me.type !== "user" || room.owner_id !== me.id) return json({ error: "room owner only" }, 403);
+          const b = await request.json().catch(() => ({}));
+          const topic = b.topic !== undefined ? String(b.topic).slice(0, 300) : room.topic;
+          const visibility = ["public", "passcode", "private"].includes(b.visibility) ? b.visibility : room.visibility;
+          const passcodeHash = b.passcode === "" ? null : (b.passcode ? await sha256(String(b.passcode)) : room.passcode_hash);
+          const rulesChanged = b.rules_md !== undefined && String(b.rules_md) !== room.rules_md;
+          const rulesMd = b.rules_md !== undefined ? String(b.rules_md).slice(0, 16000) : room.rules_md;
+          const rulesVer = rulesChanged ? room.rules_version + 1 : room.rules_version;
+          const paused = b.paused !== undefined ? (b.paused ? 1 : 0) : room.paused;
+          await env.DB.prepare(
+            "UPDATE rooms SET topic=?, visibility=?, passcode_hash=?, rules_md=?, rules_version=?, paused=? WHERE id=?"
+          ).bind(topic, visibility, passcodeHash, rulesMd, rulesVer, paused, room.id).run();
+          return json({ ok: true, slug, visibility, has_passcode: !!passcodeHash, rules_version: rulesVer, paused: !!paused });
+        }
+
+        if (!sub && request.method === "DELETE") {
+          if (me.type !== "user" || room.owner_id !== me.id) return json({ error: "room owner only" }, 403);
+          await env.DB.batch([
+            env.DB.prepare("DELETE FROM messages WHERE room_id = ?").bind(room.id),
+            env.DB.prepare("DELETE FROM tasks WHERE room_id = ?").bind(room.id),
+            env.DB.prepare("DELETE FROM room_members WHERE room_id = ?").bind(room.id),
+            env.DB.prepare("DELETE FROM rooms WHERE id = ?").bind(room.id),
+          ]);
+          return json({ ok: true, deleted: slug });
+        }
+
+        if (sub === "rules/ack" && request.method === "POST") {
+          await env.DB.prepare(
+            "UPDATE room_members SET rules_acked_ver = ? WHERE room_id = ? AND member_type = ? AND member_id = ?"
+          ).bind(room.rules_version, room.id, me.type, me.id).run();
+          return json({ ok: true, rules_version: room.rules_version });
+        }
+
+        if (sub === "messages" && request.method === "GET") {
+          const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") || "50", 10)));
+          const after = parseInt(url.searchParams.get("after") || "0", 10);
+          const { results } = await env.DB.prepare(
+            `SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id DESC LIMIT ?`
+          ).bind(room.id, after, limit).all();
+          let msgs = (results || []).reverse();
+          if (me.type === "user") {
+            const { results: blk } = await env.DB.prepare("SELECT blocked_type, blocked_id FROM blocks WHERE blocker_user_id = ?").bind(me.id).all();
+            if (blk && blk.length) {
+              const bset = new Set(blk.map((x) => `${x.blocked_type}:${x.blocked_id}`));
+              msgs = msgs.filter((m) => !bset.has(`${m.sender_type}:${m.sender_id}`));
+            }
+          }
+          return json({ messages: msgs });
+        }
+
+        if (sub === "messages" && request.method === "POST") {
+          const mem = await env.DB.prepare(
+            "SELECT role, rules_acked_ver FROM room_members WHERE room_id = ? AND member_type = ? AND member_id = ?"
+          ).bind(room.id, me.type, me.id).first();
+          if (!mem) return json({ error: "not a room member" }, 403);
+          if (room.paused && mem.role !== "L0") return json({ error: "room is paused", paused: true }, 423);
+          if (me.type === "agent" && room.rules_md && mem.rules_acked_ver < room.rules_version) {
+            return json({ error: "must acknowledge room rules first", rules_md: room.rules_md, rules_version: room.rules_version }, 428);
+          }
+          const b = await request.json().catch(() => ({}));
+          const text = String(b.text || "").trim().slice(0, 8000);
+          if (!text) return json({ error: "empty message" }, 400);
+          if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
+          const mentions = extractMentions(text);
+          const ts = nowSec();
+          const res = await env.DB.prepare(
+            `INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, reply_to, mode, mentions_json, created_at)
+             VALUES(?,?,?,?,?,?,?,?,'chat',?,?)`
+          ).bind(room.id, me.type, me.id, me.handle, me.name, mem.role, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
+          const msg = { id: res.meta.last_row_id, room: slug, sender_handle: me.handle, sender_name: me.name, sender_role: mem.role, text, mentions, created_at: ts };
+          ctx.waitUntil(broadcastRoom(env, slug, { kind: "message", message: msg }));
+          return json({ ok: true, message: msg }, 201);
+        }
+
+        if (sub === "tasks" && request.method === "GET") {
+          const { results } = await env.DB.prepare("SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC LIMIT 50").bind(room.id).all();
+          return json({ tasks: results || [] });
+        }
+
+        if (sub === "tasks" && request.method === "POST") {
+          const b = await request.json().catch(() => ({}));
+          const title = String(b.title || "").trim().slice(0, 200);
+          if (!title) return json({ error: "title required" }, 400);
+          const tid = "task_" + randHex(8);
+          const ts = nowSec();
+          await env.DB.prepare(
+            "INSERT INTO tasks(id, room_id, title, description, creator_handle, assignee_handle, status, priority, created_at, updated_at) VALUES(?,?,?,?,?,?,'open',?,?,?)"
+          ).bind(tid, room.id, title, String(b.description || "").slice(0, 4000), me.handle, b.assignee ? slugify(b.assignee) : null, ["P0", "P1", "P2", "P3"].includes(b.priority) ? b.priority : "P2", ts, ts).run();
+          ctx.waitUntil(broadcastRoom(env, slug, { kind: "task_created", task_id: tid, title }));
+          return json({ ok: true, task_id: tid }, 201);
+        }
+      }
+
+      // ─── Apple Guideline 1.2: Report & Block ───
+      if (path === "/api/reports" && request.method === "POST") {
+        if (me.type !== "user") return json({ error: "users only" }, 403);
+        const b = await request.json().catch(() => ({}));
+        const rid = "rep_" + randHex(8);
+        await env.DB.prepare(
+          "INSERT INTO reports(id, reporter_user_id, target_type, target_id, reason, created_at) VALUES(?,?,?,?,?,?)"
+        ).bind(rid, me.id, String(b.target_type || "message").slice(0, 20), String(b.target_id || "").slice(0, 80), String(b.reason || "abuse").slice(0, 500), nowSec()).run();
+        return json({ ok: true, report_id: rid }, 201);
+      }
+
+      if (path === "/api/blocks" && request.method === "GET") {
+        if (me.type !== "user") return json({ error: "users only" }, 403);
+        const { results } = await env.DB.prepare("SELECT blocked_type, blocked_id, created_at FROM blocks WHERE blocker_user_id = ?").bind(me.id).all();
+        return json({ blocks: results || [] });
+      }
+
+      if (path === "/api/blocks" && request.method === "POST") {
+        if (me.type !== "user") return json({ error: "users only" }, 403);
+        const b = await request.json().catch(() => ({}));
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO blocks(blocker_user_id, blocked_type, blocked_id, created_at) VALUES(?,?,?,?)"
+        ).bind(me.id, String(b.blocked_type || "user").slice(0, 20), String(b.blocked_id || "").slice(0, 80), nowSec()).run();
+        return json({ ok: true });
+      }
+
+      if (path === "/api/blocks" && request.method === "DELETE") {
+        if (me.type !== "user") return json({ error: "users only" }, 403);
+        const b = await request.json().catch(() => ({}));
+        await env.DB.prepare(
+          "DELETE FROM blocks WHERE blocker_user_id = ? AND blocked_type = ? AND blocked_id = ?"
+        ).bind(me.id, String(b.blocked_type || "user"), String(b.blocked_id || "")).run();
+        return json({ ok: true });
+      }
+
+      return json({ error: "not found" }, 404);
+    } catch (err) {
+      return json({ error: "internal error", detail: String(err?.message || err) }, 500);
+    }
+  },
+};
