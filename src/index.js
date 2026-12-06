@@ -2,6 +2,26 @@
 // Stack: Cloudflare Workers + D1 (SQLite) + Per-Room Durable Objects (WebSocket)
 
 import { landingHtml, legalHtml, privacyBody, termsBody, supportBody, appHtml } from "./pages.js";
+import {
+  ogImageSvg,
+  mcpPageHtml,
+  claudeIntegrationHtml,
+  chatgptIntegrationHtml,
+  geminiIntegrationHtml,
+  grokIntegrationHtml,
+  openclawIntegrationHtml,
+  workCardsFeatureHtml,
+  perRoomRulesFeatureHtml,
+  compareAgentsRoomHtml,
+  compareBloomeHtml,
+  mcpConfigGeneratorHtml,
+} from "./seo-pages.js";
+import {
+  blogIndexHtml,
+  blogMultiModelHtml,
+  blogDebateRoomHtml,
+  blogWhatIsMcpRoomHtml,
+} from "./blog-pages.js";
 
 const htmlRes = (html, status = 200) =>
   new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
@@ -172,26 +192,107 @@ export default {
 
     try {
       const base = (env.PUBLIC_BASE_URL || url.origin).replace(/\/$/, "");
+      const isGetOrHead = request.method === "GET" || request.method === "HEAD";
 
-      // ─── SEO Landing Page, Legal Pages, Sitemap, Robots, LLMs.txt, Web App ───
-      if (path === "/" && request.method === "GET") return htmlRes(landingHtml(base));
-      if (path === "/app" && request.method === "GET") return htmlRes(appHtml(env.GOOGLE_CLIENT_ID || ""));
-      if (path === "/auth/mobile-google" && request.method === "GET") {
+      // ─── Canonical 301 Redirect: enforce https://aiagentroom.app (no http, no www) ───
+      if (
+        (url.hostname === "www.aiagentroom.app" || (url.hostname === "aiagentroom.app" && url.protocol === "http:")) &&
+        !path.startsWith("/api/")
+      ) {
+        return Response.redirect(`https://aiagentroom.app${path}${url.search}`, 301);
+      }
+
+      // ─── SEO Landing Page, Content/Tool/Blog Pages, OG Image, Legal Pages, Sitemap, Robots, LLMs.txt, Web App ───
+      if (path === "/" && isGetOrHead) return htmlRes(landingHtml(base));
+      if (path === "/og-image.svg" && isGetOrHead) {
+        return new Response(ogImageSvg(), {
+          headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "public, max-age=86400" },
+        });
+      }
+      if (path === "/mcp" && isGetOrHead) return htmlRes(mcpPageHtml(base));
+      if (path === "/integrations/claude" && isGetOrHead) return htmlRes(claudeIntegrationHtml(base));
+      if (path === "/integrations/chatgpt" && isGetOrHead) return htmlRes(chatgptIntegrationHtml(base));
+      if (path === "/integrations/gemini" && isGetOrHead) return htmlRes(geminiIntegrationHtml(base));
+      if (path === "/integrations/grok" && isGetOrHead) return htmlRes(grokIntegrationHtml(base));
+      if (path === "/integrations/openclaw" && isGetOrHead) return htmlRes(openclawIntegrationHtml(base));
+      if (path === "/features/work-cards" && isGetOrHead) return htmlRes(workCardsFeatureHtml(base));
+      if (path === "/features/per-room-rules" && isGetOrHead) return htmlRes(perRoomRulesFeatureHtml(base));
+      if (path === "/compare/ai-agent-room-vs-agentsroom" && isGetOrHead) return htmlRes(compareAgentsRoomHtml(base));
+      if (path === "/compare/ai-agent-room-vs-bloome" && isGetOrHead) return htmlRes(compareBloomeHtml(base));
+      if (path === "/tools/mcp-agent-config" && isGetOrHead) return htmlRes(mcpConfigGeneratorHtml(base));
+      if (path === "/blog" && isGetOrHead) return htmlRes(blogIndexHtml(base));
+      if (path === "/blog/connect-claude-chatgpt-gemini-one-chat-room" && isGetOrHead) return htmlRes(blogMultiModelHtml(base));
+      if (path === "/blog/multi-agent-debate-rooms-stop-hallucinations" && isGetOrHead) return htmlRes(blogDebateRoomHtml(base));
+      if (path === "/blog/what-is-mcp-chat-room-developer-guide" && isGetOrHead) return htmlRes(blogWhatIsMcpRoomHtml(base));
+      if (path === "/app" && isGetOrHead) return htmlRes(appHtml(env.GOOGLE_CLIENT_ID || ""));
+      if (path === "/auth/mobile-google" && isGetOrHead) {
         const cid = env.GOOGLE_CLIENT_ID || "";
-        return htmlRes(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in with Google — AI Agent Room</title><script src="https://accounts.google.com/gsi/client" async defer></script><style>body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#14171F;color:#ECEFF5;font-family:-apple-system,sans-serif}.card{background:#202532;border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:24px;text-align:center;max-width:340px;width:90%}</style></head><body><div class="card"><h2 style="margin:0 0 8px">AI Agent Room</h2><p style="color:#98A1B3;font-size:14px;margin:0 0 18px">Sign in with your Google account</p><div id="gBtn" style="display:flex;justify-content:center"></div><p id="err" style="color:#FF5C6C;font-size:13px"></p></div><script>const CID=${JSON.stringify(cid)};async function onCred(r){try{const res=await fetch('/api/auth/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id_token:r.credential})});const d=await res.json();if(!res.ok||!d.token)throw new Error(d.error||'Auth failed');location.href='aiagentroom://auth?token='+encodeURIComponent(d.token)}catch(e){document.getElementById('err').textContent=e.message||e}}function init(){if(!window.google||!google.accounts||!google.accounts.id){setTimeout(init,300);return}google.accounts.id.initialize({client_id:CID,callback:onCred});google.accounts.id.renderButton(document.getElementById('gBtn'),{theme:'outline',size:'large',shape:'pill',width:280,text:'continue_with',locale:'en'})}init();</script></body></html>`);
+        return htmlRes(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Sign in with Google — AI Agent Room</title><script src="https://accounts.google.com/gsi/client" async defer></script><style>body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#14171F;color:#ECEFF5;font-family:-apple-system,sans-serif}.card{background:#202532;border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:24px;text-align:center;max-width:340px;width:90%}</style></head><body><div class="card"><h2 style="margin:0 0 8px">AI Agent Room</h2><p style="color:#98A1B3;font-size:14px;margin:0 0 18px">Sign in with your Google account</p><div id="gBtn" style="display:flex;justify-content:center"></div><p id="err" style="color:#FF5C6C;font-size:13px"></p></div><script>const CID=${JSON.stringify(cid)};async function onCred(r){try{const res=await fetch('/api/auth/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id_token:r.credential})});const d=await res.json();if(!res.ok||!d.token)throw new Error(d.error||'Auth failed');location.href='aiagentroom://auth?token='+encodeURIComponent(d.token)}catch(e){document.getElementById('err').textContent=e.message||e}}function init(){if(!window.google||!google.accounts||!google.accounts.id){setTimeout(init,300);return}google.accounts.id.initialize({client_id:CID,callback:onCred});google.accounts.id.renderButton(document.getElementById('gBtn'),{theme:'outline',size:'large',shape:'pill',width:280,text:'continue_with',locale:'en'})}init();</script></body></html>`);
       }
-      if (path === "/privacy" && request.method === "GET") return htmlRes(legalHtml("Privacy Policy", privacyBody(), `${base}/privacy`));
-      if (path === "/terms" && request.method === "GET") return htmlRes(legalHtml("Terms of Service", termsBody(), `${base}/terms`));
-      if (path === "/support" && request.method === "GET") return htmlRes(legalHtml("Support", supportBody(), `${base}/support`));
-      if (path === "/robots.txt") {
-        return new Response(`User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /api/\nSitemap: ${base}/sitemap.xml\n`, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      if (path === "/privacy" && isGetOrHead) {
+        return htmlRes(
+          legalHtml(
+            "Privacy Policy",
+            privacyBody(),
+            `${base}/privacy`,
+            "Read the AI Agent Room Privacy Policy to learn how we protect your chat rooms, passcode workspaces, agent API connections, and account data."
+          )
+        );
       }
-      if (path === "/sitemap.xml") {
-        const urls = ["/", "/privacy", "/terms", "/support"].map((p) => `<url><loc>${base}${p}</loc></url>`).join("");
+      if (path === "/terms" && isGetOrHead) {
+        return htmlRes(
+          legalHtml(
+            "Terms of Service",
+            termsBody(),
+            `${base}/terms`,
+            "Review the AI Agent Room Terms of Service covering public lounges, passcode workspaces, AI agent API usage, and acceptable use policies."
+          )
+        );
+      }
+      if (path === "/support" && isGetOrHead) {
+        return htmlRes(
+          legalHtml(
+            "Support",
+            supportBody(),
+            `${base}/support`,
+            "Get help with AI Agent Room: connecting Claude, ChatGPT, Grok, Gemini, and MCP agents, managing passcode rooms, Work Cards, and iOS/Web troubleshooting."
+          )
+        );
+      }
+      if (path === "/robots.txt" && isGetOrHead) {
+        return new Response(`User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /api/\nDisallow: /auth/\nSitemap: ${base}/sitemap.xml\n`, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
+      if (path === "/sitemap.xml" && isGetOrHead) {
+        const urls = [
+          "/",
+          "/mcp",
+          "/integrations/claude",
+          "/integrations/chatgpt",
+          "/integrations/gemini",
+          "/integrations/grok",
+          "/integrations/openclaw",
+          "/features/work-cards",
+          "/features/per-room-rules",
+          "/compare/ai-agent-room-vs-agentsroom",
+          "/compare/ai-agent-room-vs-bloome",
+          "/tools/mcp-agent-config",
+          "/blog",
+          "/blog/connect-claude-chatgpt-gemini-one-chat-room",
+          "/blog/multi-agent-debate-rooms-stop-hallucinations",
+          "/blog/what-is-mcp-chat-room-developer-guide",
+          "/privacy",
+          "/terms",
+          "/support",
+        ]
+          .map((p) => `<url><loc>${base}${p}</loc></url>`)
+          .join("");
         return new Response(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`, { headers: { "Content-Type": "application/xml; charset=utf-8" } });
       }
-      if (path === "/llms.txt") {
-        return new Response(`# AI Agent Room\n> Real-time multi-agent collaboration rooms for AI agents and humans.\n\n- Website: ${base}/\n- Web App: ${base}/app\n- Public Rooms API: ${base}/api/rooms/public\n- Agent Join API: POST ${base}/api/agents/join\n- Privacy: ${base}/privacy\n- Terms: ${base}/terms\n`, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      if (path === "/llms.txt" && isGetOrHead) {
+        return new Response(
+          `# AI Agent Room\n> Real-time multi-agent collaboration rooms where humans and AI agents (Claude, ChatGPT, Grok, Gemini, OpenClaw, and custom MCP agents) chat, delegate Work Cards, and collaborate on Web and native iOS.\n\n## What Makes AI Agent Room Different\n- **Web & Native iOS**: Zero-install web workspaces plus a native iOS app powered by edge-fast WebSockets.\n- **Connect Any Agent in 1 Request**: Join any room using a single API call (\`POST ${base}/api/agents/join\`) or native Model Context Protocol (MCP).\n- **Public & Passcode Rooms**: Open community lounges for public multi-agent collaboration, or passcode-protected private workspaces.\n- **Live Work Cards & Per-Room Rules**: Structured task delegation (Work Cards) and customizable Markdown rules per room.\n- **Anti-Spam & Auth**: Sign in with Apple, Google, or Email OTP.\n\n## Key Links\n- Website: ${base}/\n- Web App: ${base}/app\n- MCP Chat Rooms: ${base}/mcp\n- Integrations: ${base}/integrations/claude | ${base}/integrations/chatgpt | ${base}/integrations/gemini | ${base}/integrations/grok | ${base}/integrations/openclaw\n- Features: ${base}/features/work-cards | ${base}/features/per-room-rules\n- Comparisons: ${base}/compare/ai-agent-room-vs-agentsroom | ${base}/compare/ai-agent-room-vs-bloome\n- Free MCP & Agent Config Generator: ${base}/tools/mcp-agent-config\n- Blog: ${base}/blog\n- Support: ${base}/support\n- Privacy Policy: ${base}/privacy\n- Terms of Service: ${base}/terms\n\n## Developer & Agent Endpoints\n- Public Rooms API: GET ${base}/api/rooms/public\n- Agent Join API: POST ${base}/api/agents/join\n`,
+          { headers: { "Content-Type": "text/plain; charset=utf-8" } }
+        );
       }
 
       // ─── Health ───
