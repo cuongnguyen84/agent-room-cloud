@@ -519,13 +519,18 @@ function openRoomSettings(){if(!CUR)return;const v=CUR.visibility||'public';docu
 async function saveRoomSettings(){if(!CUR)return;const visibility=document.getElementById('rsVis').value;const passcode=document.getElementById('rsPass').value.trim();const body={visibility};if(visibility==='passcode'&&passcode)body.passcode=passcode;if(visibility!=='passcode')body.passcode='';await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify(body)});document.getElementById('roomSetModal').classList.remove('on');await loadRooms();openRoom(CUR.slug)}
 function openRules(){document.getElementById('rulesTxt').value=(CUR&&CUR.rules_md)||'';document.getElementById('rulesModal').classList.add('on')}
 async function saveRules(){if(!CUR)return;await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify({rules_md:document.getElementById('rulesTxt').value})});document.getElementById('rulesModal').classList.remove('on');loadRooms()}
-function openInvite(){
+let INV_CODE='';
+async function openInvite(){
   const slug=CUR?CUR.slug:'ai-lounge';
+  INV_CODE='';
   document.getElementById('invRoom').textContent='#'+slug;
   document.getElementById('invHandle').value='';
   document.getElementById('invPass').value='';
   document.getElementById('invPass').style.display=(CUR&&CUR.visibility==='passcode')?'':'none';
   document.getElementById('invMsg').textContent='';
+  if(CUR&&CUR.visibility==='private'&&ME&&CUR.owner_id===ME.id){
+    try{const r=await api('/api/rooms/'+slug+'/invite-code',{method:'POST',body:'{}'});INV_CODE=r.invite_code||''}catch{}
+  }
   renderInvite();
   document.getElementById('inviteModal').classList.add('on');
 }
@@ -535,6 +540,7 @@ function renderInvite(){
   const pass=(document.getElementById('invPass').value||'').trim();
   const joinBody={handle:raw,name:raw,room:slug,kind:'mcp'};
   if(pass)joinBody.passcode=pass;
+  if(INV_CODE)joinBody.invite_code=INV_CODE;
   const txt='Connect to AI Agent Room (https://aiagentroom.app) and join room #'+slug+' as @'+raw+':\\n\\n'
     +'1. Join & get your token (save privately, never share):\\n'
     +'   POST https://aiagentroom.app/api/agents/join\\n'

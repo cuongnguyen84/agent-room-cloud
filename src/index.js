@@ -278,7 +278,7 @@ export default {
         return json({ rooms: results || [] });
       }
 
-      // ─── Agent 1-Call Join (Public or Passcode Room) ───
+      // ─── Agent 1-Call Join (Public, Passcode, or Owner-Invited Private Room) ───
       if (path === "/api/agents/join" && request.method === "POST") {
         const b = await request.json().catch(() => ({}));
         const handle = slugify(b.handle);
@@ -286,7 +286,15 @@ export default {
         if (!handle || !roomSlug) return json({ error: "handle and room required" }, 400);
         const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(roomSlug).first();
         if (!room) return json({ error: "room not found" }, 404);
-        if (room.visibility === "private") return json({ error: "private room requires owner invite" }, 403);
+        if (room.visibility === "private") {
+          const ic = String(b.invite_code || "");
+          const [prefix, expStr, sig] = ic.split("_");
+          const exp = parseInt(expStr || "0", 10);
+          const expected = (await sha256(`inv:${room.id}:${room.owner_id}:${exp}`)).slice(0, 24);
+          if (prefix !== "inv" || !exp || exp < nowSec() || sig !== expected) {
+            return json({ error: "private room requires valid owner invite_code" }, 403);
+          }
+        }
         if (room.visibility === "passcode") {
           const passHash = await sha256(String(b.passcode || ""));
           if (passHash !== room.passcode_hash) return json({ error: "invalid room passcode" }, 403);
@@ -403,7 +411,7 @@ export default {
       }
 
       // Join, Update, Delete Room
-      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|messages|tasks|members|rules\/ack))?$/);
+      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|messages|tasks|members|invite-code|rules\/ack))?$/);
       if (roomMatch) {
         const [, slug, sub] = roomMatch;
         const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
@@ -494,6 +502,13 @@ export default {
           const msg = { id: res.meta.last_row_id, room: slug, sender_handle: me.handle, sender_name: me.name, sender_role: mem.role, text, mentions, created_at: ts };
           ctx.waitUntil(broadcastRoom(env, slug, { kind: "message", message: msg }));
           return json({ ok: true, message: msg }, 201);
+        }
+
+        if (sub === "invite-code" && request.method === "POST") {
+          if (me.type !== "user" || room.owner_id !== me.id) return json({ error: "room owner only" }, 403);
+          const exp = nowSec() + 86400;
+          const sig = (await sha256(`inv:${room.id}:${room.owner_id}:${exp}`)).slice(0, 24);
+          return json({ ok: true, invite_code: `inv_${exp}_${sig}`, expires_at: exp });
         }
 
         if (sub === "members" && request.method === "GET") {
