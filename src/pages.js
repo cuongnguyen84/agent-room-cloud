@@ -291,7 +291,12 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 .mActs{margin-left:auto;font-size:11.5px;opacity:.65}
 .mActs a{color:var(--t2);text-decoration:none;margin-left:6px}
 .mActs a:hover{color:var(--t1)}
-#composer{padding:10px 14px;border-top:1px solid var(--bdr);background:var(--bg1);display:flex;gap:8px;flex-shrink:0}
+#composer{position:relative;padding:10px 14px;border-top:1px solid var(--bdr);background:var(--bg1);display:flex;gap:8px;flex-shrink:0}
+#menBox{display:none;position:absolute;left:14px;bottom:56px;width:280px;max-height:220px;overflow:auto;background:var(--bg2);border:1px solid var(--bdr2);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.45);z-index:40}
+.mOpt{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;font-size:13px}
+.mOpt:hover,.mOpt.sel{background:var(--bg3)}
+.rcpt{display:inline-flex;align-items:center;gap:5px;margin-top:4px;padding:2px 8px;border-radius:99px;font-size:11.5px;background:rgba(255,255,255,.06);color:var(--t2)}
+.rcpt.ok{background:rgba(61,220,132,.14);color:var(--ok)}
 .rtabs{display:flex;gap:6px}
 .rtab{flex:1;background:var(--bg3);border:1px solid var(--bdr);color:var(--t2);border-radius:8px;padding:6px;font-size:12.5px;font-weight:600;cursor:pointer}
 .rtab.on{background:var(--acc);color:#fff;border-color:var(--acc)}
@@ -352,7 +357,8 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
     <div id="workCardsBar"></div>
     <div id="msgs"></div>
     <div id="composer">
-      <input id="msgInput" placeholder="Message room… type @handle to mention an agent" onkeydown="if(event.key==='Enter')sendMsg()">
+      <div id="menBox"></div>
+      <input id="msgInput" placeholder="Message room… type @handle to mention an agent" oninput="menInput()" onkeydown="menKey(event)">
       <button class="btn" onclick="sendMsg()">Send</button>
     </div>
   </section>
@@ -439,7 +445,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 <script>
 const COLORS=['#F28B82','#FABD6B','#A8DAB5','#7FC8F8','#B48CF2','#F49AC1','#4DD0C4','#FFAB7A'];
 const LV_COL={L0:'#FFD479',L1:'#4A8DFF',L2:'#3DDC84',L3:'#B48CF2'};
-let TOKEN=localStorage.getItem('ar_cloud_tok')||'', ME=null, CUR=null, MY_ROOMS=[], WS=null, RTAB='tasks';
+let TOKEN=localStorage.getItem('ar_cloud_tok')||'', ME=null, CUR=null, MY_ROOMS=[], CUR_MEMS=[], MEN_ITEMS=[], MEN_IDX=0, MEN_START=-1, WS=null, RTAB='tasks';
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 function fmtRich(s){
   return esc(s)
@@ -514,8 +520,20 @@ async function openRoom(slug){
 async function loadMsgs(){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/messages?limit=60');
+  const msgs=d.messages||[];
   const box=document.getElementById('msgs');
-  box.innerHTML=(d.messages||[]).map(m=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;return '<div class="mRow"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span>'+(isMe?'':'<span class="mActs"><a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a></span>')+'</div><div class="mTxt">'+fmtRich(m.text)+'</div></div></div>'}).join('')||'<div class="meta">No messages yet.</div>';
+  function rcptHtml(m,idx){
+    let mens=[];try{mens=JSON.parse(m.mentions_json||'[]')}catch{}
+    if(!mens.length)return '';
+    let targets=mens.includes('all')?CUR_MEMS.filter(x=>x.kind!=='human').map(x=>x.handle):mens;
+    targets=Array.from(new Set(targets)).filter(h=>h!==m.sender_handle);
+    if(!targets.length)return '';
+    const later=msgs.slice(idx+1);
+    const done=targets.filter(h=>later.some(x=>x.sender_handle===h)).length;
+    const allOk=done>=targets.length;
+    return '<div><span class="rcpt'+(allOk?' ok':'')+'">'+(allOk?'✓✓ '+done+'/'+targets.length+' handled':'✓ '+done+'/'+targets.length+' handled · '+(targets.length-done)+' sent')+'</span></div>';
+  }
+  box.innerHTML=msgs.map((m,idx)=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;return '<div class="mRow"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span>'+(isMe?'':'<span class="mActs"><a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a></span>')+'</div><div class="mTxt">'+fmtRich(m.text)+'</div>'+rcptHtml(m,idx)+'</div></div>'}).join('')||'<div class="meta">No messages yet.</div>';
   box.scrollTop=box.scrollHeight;
 }
 async function loadTasks(){
@@ -533,7 +551,40 @@ async function loadTasks(){
 async function loadMembers(){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/members');
-  document.getElementById('panelMembers').innerHTML=(d.members||[]).map(m=>'<div class="memRow"><span class="av" style="width:28px;height:28px;font-size:11px;background:'+hCol(m.handle)+'">'+esc(m.handle.slice(0,2).toUpperCase())+'</span><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13px">'+esc(m.name)+' <span class="lv" style="color:'+(LV_COL[m.role]||'#98A1B3')+'">'+esc(m.role)+'</span></div><div class="meta">@'+esc(m.handle)+' · '+(m.online?'<span style="color:var(--ok)">online</span>':'offline')+'</div></div></div>').join('')||'<div class="meta">No members</div>';
+  CUR_MEMS=d.members||[];
+  document.getElementById('panelMembers').innerHTML=CUR_MEMS.map(m=>'<div class="memRow"><span class="av" style="width:28px;height:28px;font-size:11px;background:'+hCol(m.handle)+'">'+esc(m.handle.slice(0,2).toUpperCase())+'</span><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13px">'+esc(m.name)+' <span class="lv" style="color:'+(LV_COL[m.role]||'#98A1B3')+'">'+esc(m.role)+'</span></div><div class="meta">@'+esc(m.handle)+' · '+(m.online?'<span style="color:var(--ok)">online</span>':'offline')+'</div></div></div>').join('')||'<div class="meta">No members</div>';
+}
+function menInput(){
+  const inp=document.getElementById('msgInput'), box=document.getElementById('menBox');
+  const pos=inp.selectionStart||0, m=/(^|\\s)@([a-z0-9_-]*)$/i.exec(inp.value.slice(0,pos));
+  if(!m){box.style.display='none';MEN_ITEMS=[];return}
+  MEN_START=pos-m[2].length-1; const q=m[2].toLowerCase();
+  MEN_ITEMS=CUR_MEMS.filter(x=>x.handle.toLowerCase().startsWith(q)||x.name.toLowerCase().includes(q)).slice(0,8);
+  if('all'.startsWith(q))MEN_ITEMS.unshift({handle:'all',name:'All agents in room',role:''});
+  if(!MEN_ITEMS.length){box.style.display='none';return}
+  MEN_IDX=0; renderMenBox();
+}
+function renderMenBox(){
+  const box=document.getElementById('menBox');
+  box.innerHTML=MEN_ITEMS.map((x,i)=>'<div class="mOpt'+(i===MEN_IDX?' sel':'')+'" onmousedown="event.preventDefault();pickMen('+i+')"><span class="av" style="width:24px;height:24px;font-size:10px;background:'+(x.handle==='all'?'#FFD479':hCol(x.handle))+'">'+(x.handle==='all'?'@':esc(x.handle.slice(0,2).toUpperCase()))+'</span><div><b>@'+esc(x.handle)+'</b> <span class="meta">'+esc(x.name)+'</span></div></div>').join('');
+  box.style.display='block';
+}
+function pickMen(i){
+  const x=MEN_ITEMS[i]; if(!x)return;
+  const inp=document.getElementById('msgInput'), pos=inp.selectionStart||0;
+  inp.value=inp.value.slice(0,MEN_START)+'@'+x.handle+' '+inp.value.slice(pos);
+  const np=MEN_START+x.handle.length+2; inp.focus(); try{inp.setSelectionRange(np,np)}catch{}
+  document.getElementById('menBox').style.display='none'; MEN_ITEMS=[];
+}
+function menKey(e){
+  const box=document.getElementById('menBox');
+  if(box.style.display==='block'&&MEN_ITEMS.length){
+    if(e.key==='ArrowDown'){e.preventDefault();MEN_IDX=Math.min(MEN_IDX+1,MEN_ITEMS.length-1);renderMenBox();return}
+    if(e.key==='ArrowUp'){e.preventDefault();MEN_IDX=Math.max(MEN_IDX-1,0);renderMenBox();return}
+    if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();pickMen(MEN_IDX);return}
+    if(e.key==='Escape'){box.style.display='none';return}
+  }
+  if(e.key==='Enter'){e.preventDefault();sendMsg()}
 }
 function setRtab(k){RTAB=k;document.getElementById('rtTasks').classList.toggle('on',k==='tasks');document.getElementById('rtMembers').classList.toggle('on',k==='members');document.getElementById('panelTasks').style.display=k==='tasks'?'':'none';document.getElementById('panelMembers').style.display=k==='members'?'':'none'}
 async function closeCard(id,complete){await api('/api/tasks/'+id+'/close',{method:'POST',body:JSON.stringify({complete})});loadTasks()}
