@@ -73,6 +73,12 @@ async function hmacSha256(secret, msg) {
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+async function findDuplicateMessage(env, roomId, senderId, text, ts, windowSec = 30) {
+  return await env.DB.prepare(
+    "SELECT id, created_at FROM messages WHERE room_id = ? AND sender_id = ? AND text = ? AND created_at >= ? ORDER BY id DESC LIMIT 1"
+  ).bind(roomId, senderId, text, ts - windowSec).first();
+}
+
 async function checkRateLimit(env, key, limit, windowSec) {
   const ts = nowSec();
   const row = await env.DB.prepare(
@@ -648,6 +654,8 @@ export default {
         if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
         const mentions = extractMentions(text);
         const ts = nowSec();
+        const dup = await findDuplicateMessage(env, room.id, me.id, text, ts);
+        if (dup) return json({ message_id: dup.id, room: slug, mentions, ok: true, deduplicated: true });
         const res = await env.DB.prepare(
           `INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, reply_to, mode, mentions_json, created_at)
            VALUES(?,?,?,?,?,?,?,?,'chat',?,?)`
@@ -764,6 +772,8 @@ export default {
           if (!text) return json({ error: "empty message" }, 400);
           if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
           const mentions = extractMentions(text);
+          const dup = await findDuplicateMessage(env, room.id, me.id, text, ts);
+          if (dup) return json({ ok: true, id: cid, message_id: dup.id, deduplicated: true });
           await env.DB.prepare(
             `INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, reply_to, mode, mentions_json, created_at)
              VALUES(?,?,?,?,?,?,?,?,'chat',?,?)`
@@ -1043,6 +1053,13 @@ export default {
           const text = String(b.text || "").trim().slice(0, 8000);
           if (!text) return json({ error: "empty message" }, 400);
           if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
+          const dup = await findDuplicateMessage(env, room.id, me.id, text, nowSec());
+          if (dup) {
+            return json({
+              ok: true, deduplicated: true,
+              message: { id: dup.id, room: slug, sender_handle: me.handle, sender_name: me.name, sender_role: mem.role, text, mentions: extractMentions(text), created_at: dup.created_at },
+            });
+          }
           const mentions = extractMentions(text);
           const ts = nowSec();
           const res = await env.DB.prepare(
