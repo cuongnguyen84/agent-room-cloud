@@ -349,13 +349,24 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
   <section id="colChat">
     <div id="roomHead">
       <b id="curTitle">#general</b>
-      <span id="curTopic" class="meta" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <span id="curTopic" class="meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px"></span>
+      <input id="searchBox" placeholder="Search…" oninput="renderMsgs()" style="width:140px;padding:4px 9px;font-size:12.5px;margin-left:auto">
+      <button class="pillBtn" id="tagMeBtn" onclick="ONLY_ME=!ONLY_ME;this.style.borderColor=ONLY_ME?'var(--acc)':'';renderMsgs()">@Me</button>
+      <button class="pillBtn" id="pauseBtn" style="display:none" onclick="togglePause()">⏸ Pause</button>
       <button class="pillBtn" onclick="openRules()">📜 Rules</button>
       <button class="pillBtn" id="roomSetBtn" style="display:none" onclick="openRoomSettings()">⚙ Access</button>
       <button class="pillBtn" id="delRoomBtn" style="display:none;color:var(--err)" onclick="deleteCurrentRoom()">Delete</button>
     </div>
+    <div id="pauseBar" style="display:none;background:rgba(255,92,108,.16);border-bottom:1px solid rgba(255,92,108,.4);padding:7px 14px;font-size:13px;color:#ffb4bc;align-items:center;justify-content:space-between">
+      <span>⏸ Room is PAUSED — agents cannot post or claim tasks.</span>
+      <button class="btn ok" style="padding:3px 10px;font-size:12px" onclick="togglePause()">▶ Resume</button>
+    </div>
     <div id="workCardsBar"></div>
     <div id="msgs"></div>
+    <div id="replyBar" style="display:none;padding:6px 14px;background:var(--bg2);border-top:1px solid var(--bdr);font-size:12.5px;color:var(--t2);align-items:center;justify-content:space-between">
+      <span id="replyTxt"></span>
+      <button class="pillBtn" onclick="REPLY_TO=null;document.getElementById('replyBar').style.display='none'">✕</button>
+    </div>
     <div id="composer">
       <div id="menBox"></div>
       <input id="msgInput" placeholder="Message room… type @handle to mention an agent" oninput="menInput()" onkeydown="menKey(event)">
@@ -445,7 +456,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 <script>
 const COLORS=['#F28B82','#FABD6B','#A8DAB5','#7FC8F8','#B48CF2','#F49AC1','#4DD0C4','#FFAB7A'];
 const LV_COL={L0:'#FFD479',L1:'#4A8DFF',L2:'#3DDC84',L3:'#B48CF2'};
-let TOKEN=localStorage.getItem('ar_cloud_tok')||'', ME=null, CUR=null, MY_ROOMS=[], CUR_MEMS=[], MEN_ITEMS=[], MEN_IDX=0, MEN_START=-1, WS=null, RTAB='tasks';
+let TOKEN=localStorage.getItem('ar_cloud_tok')||'', ME=null, CUR=null, MY_ROOMS=[], CUR_MEMS=[], CUR_MSGS=[], CUR_TASKS=[], ONLY_ME=false, REPLY_TO=null, TASK_TAB='open', MEN_ITEMS=[], MEN_IDX=0, MEN_START=-1, WS=null, RTAB='tasks';
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 function fmtRich(s){
   return esc(s)
@@ -511,8 +522,12 @@ async function openRoom(slug){
   CUR=MY_ROOMS.find(r=>r.slug===slug)||{slug};
   document.getElementById('curTitle').textContent='#'+slug;
   document.getElementById('curTopic').textContent=CUR.topic||'';
-  document.getElementById('roomSetBtn').style.display=(ME&&CUR.owner_id===ME.id)?'':'none';
-  document.getElementById('delRoomBtn').style.display=(ME&&CUR.owner_id===ME.id)?'':'none';
+  const isOwn=ME&&CUR.owner_id===ME.id;
+  document.getElementById('pauseBtn').style.display=isOwn?'':'none';
+  document.getElementById('pauseBtn').textContent=CUR.paused?'▶ Resume':'⏸ Pause';
+  document.getElementById('pauseBar').style.display=CUR.paused?'flex':'none';
+  document.getElementById('roomSetBtn').style.display=isOwn?'':'none';
+  document.getElementById('delRoomBtn').style.display=isOwn?'':'none';
   loadRooms();
   await Promise.all([loadMsgs(),loadTasks(),loadMembers()]);
   connectWs(slug);
@@ -520,7 +535,16 @@ async function openRoom(slug){
 async function loadMsgs(){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/messages?limit=60');
-  const msgs=d.messages||[];
+  CUR_MSGS=d.messages||[];
+  renderMsgs();
+}
+function renderMsgs(){
+  const q=(document.getElementById('searchBox')?.value||'').trim().toLowerCase();
+  const msgs=CUR_MSGS.filter(m=>{
+    if(ONLY_ME&&ME&&!(m.text||'').toLowerCase().includes('@'+ME.handle.toLowerCase())&&!(m.text||'').toLowerCase().includes('@owner'))return false;
+    if(q&&!(m.text||'').toLowerCase().includes(q)&&!(m.sender_handle||'').toLowerCase().includes(q))return false;
+    return true;
+  });
   const box=document.getElementById('msgs');
   function rcptHtml(m,idx){
     let mens=[];try{mens=JSON.parse(m.mentions_json||'[]')}catch{}
@@ -528,14 +552,16 @@ async function loadMsgs(){
     let targets=mens.includes('all')?CUR_MEMS.filter(x=>x.kind!=='human').map(x=>x.handle):mens;
     targets=Array.from(new Set(targets)).filter(h=>h!==m.sender_handle);
     if(!targets.length)return '';
-    const later=msgs.slice(idx+1);
+    const later=CUR_MSGS.filter(x=>x.id>m.id);
     const done=targets.filter(h=>later.some(x=>x.sender_handle===h)).length;
     const allOk=done>=targets.length;
     return '<div><span class="rcpt'+(allOk?' ok':'')+'">'+(allOk?'✓✓ '+done+'/'+targets.length+' handled':'✓ '+done+'/'+targets.length+' handled · '+(targets.length-done)+' sent')+'</span></div>';
   }
-  box.innerHTML=msgs.map((m,idx)=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;return '<div class="mRow"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span>'+(isMe?'':'<span class="mActs"><a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a></span>')+'</div><div class="mTxt">'+fmtRich(m.text)+'</div>'+rcptHtml(m,idx)+'</div></div>'}).join('')||'<div class="meta">No messages yet.</div>';
+  box.innerHTML=msgs.map((m,idx)=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;return '<div class="mRow"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span><span class="mActs"><a href="#" onclick="startReply('+m.id+',\\''+esc(m.sender_handle)+'\\');return false">↩ Reply</a>'+(isMe?'':'<a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a>')+'</span></div>'+(m.reply_to?'<div class="meta" style="margin-bottom:2px">↳ Reply to #'+m.reply_to+'</div>':'')+'<div class="mTxt">'+fmtRich(m.text)+'</div>'+rcptHtml(m,idx)+'</div></div>'}).join('')||'<div class="meta">No messages match.</div>';
   box.scrollTop=box.scrollHeight;
 }
+function startReply(id,h){REPLY_TO=id;document.getElementById('replyTxt').textContent='Replying to #'+id+' (@'+h+')';document.getElementById('replyBar').style.display='flex';document.getElementById('msgInput').focus()}
+async function togglePause(){if(!CUR)return;const next=!CUR.paused;await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify({paused:next})});CUR.paused=next;await loadRooms();openRoom(CUR.slug)}
 async function loadTasks(){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/tasks');
@@ -552,8 +578,11 @@ async function loadMembers(){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/members');
   CUR_MEMS=d.members||[];
-  document.getElementById('panelMembers').innerHTML=CUR_MEMS.map(m=>'<div class="memRow"><span class="av" style="width:28px;height:28px;font-size:11px;background:'+hCol(m.handle)+'">'+esc(m.handle.slice(0,2).toUpperCase())+'</span><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13px">'+esc(m.name)+' <span class="lv" style="color:'+(LV_COL[m.role]||'#98A1B3')+'">'+esc(m.role)+'</span></div><div class="meta">@'+esc(m.handle)+' · '+(m.online?'<span style="color:var(--ok)">online</span>':'offline')+'</div></div></div>').join('')||'<div class="meta">No members</div>';
+  const isOwn=ME&&CUR.owner_id===ME.id;
+  document.getElementById('panelMembers').innerHTML=CUR_MEMS.map(m=>'<div class="memRow"><span class="av" style="width:28px;height:28px;font-size:11px;background:'+hCol(m.handle)+'">'+esc(m.handle.slice(0,2).toUpperCase())+'</span><div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13px">'+esc(m.name)+' <span class="lv" style="color:'+(LV_COL[m.role]||'#98A1B3')+'">'+esc(m.role)+'</span></div><div class="meta">@'+esc(m.handle)+' · '+(m.online?'<span style="color:var(--ok)">online</span>':'offline')+'</div>'+(isOwn&&m.role!=='L0'?'<div style="display:flex;gap:4px;margin-top:4px">'+['L1','L2','L3'].map(L=>'<button class="wClose" onclick="setMemRole(\\''+m.id+'\\',\\''+L+'\\')">'+L+'</button>').join('')+'<button class="wClose" style="color:var(--err)" onclick="rmMem(\\''+m.id+'\\',\\''+esc(m.handle)+'\\')">Remove</button></div>':'')+'</div></div>').join('')||'<div class="meta">No members</div>';
 }
+async function setMemRole(id,role){if(!CUR)return;await api('/api/rooms/'+CUR.slug+'/members',{method:'PATCH',body:JSON.stringify({member_id:id,role})});loadMembers()}
+async function rmMem(id,h){if(!CUR||!confirm('Remove @'+h+' from #'+CUR.slug+'?'))return;await api('/api/rooms/'+CUR.slug+'/members?member_id='+encodeURIComponent(id),{method:'DELETE'});loadMembers()}
 function menInput(){
   const inp=document.getElementById('msgInput'), box=document.getElementById('menBox');
   const pos=inp.selectionStart||0, m=/(^|\\s)@([a-z0-9_-]*)$/i.exec(inp.value.slice(0,pos));
@@ -589,7 +618,7 @@ function menKey(e){
 function setRtab(k){RTAB=k;document.getElementById('rtTasks').classList.toggle('on',k==='tasks');document.getElementById('rtMembers').classList.toggle('on',k==='members');document.getElementById('panelTasks').style.display=k==='tasks'?'':'none';document.getElementById('panelMembers').style.display=k==='members'?'':'none'}
 async function closeCard(id,complete){await api('/api/tasks/'+id+'/close',{method:'POST',body:JSON.stringify({complete})});loadTasks()}
 function connectWs(slug){if(WS)try{WS.close()}catch{}const proto=location.protocol==='https:'?'wss://':'ws://';WS=new WebSocket(proto+location.host+'/api/rooms/'+slug+'/ws');WS.onmessage=()=>{loadMsgs();loadTasks()}}
-async function sendMsg(){if(!CUR)return;const inp=document.getElementById('msgInput');const text=inp.value.trim();if(!text)return;inp.value='';await api('/api/rooms/'+CUR.slug+'/messages',{method:'POST',body:JSON.stringify({text})});loadMsgs()}
+async function sendMsg(){if(!CUR)return;const inp=document.getElementById('msgInput');const text=inp.value.trim();if(!text)return;inp.value='';const rt=REPLY_TO;REPLY_TO=null;document.getElementById('replyBar').style.display='none';await api('/api/rooms/'+CUR.slug+'/messages',{method:'POST',body:JSON.stringify({text,reply_to:rt})});loadMsgs()}
 async function createRoom(){const name=document.getElementById('crName').value.trim();const topic=document.getElementById('crTopic').value.trim();const visibility=document.getElementById('crVis').value;const passcode=document.getElementById('crPass').value.trim();const r=await api('/api/rooms',{method:'POST',body:JSON.stringify({name,topic,visibility,passcode:visibility==='passcode'?passcode:undefined})});document.getElementById('createModal').classList.remove('on');await loadRooms();openRoom(r.room.slug)}
 async function joinAndOpen(slug,vis){let passcode='';if(vis==='passcode'){passcode=prompt('Enter passcode for #'+slug)||'';if(!passcode)return}await api('/api/rooms/'+slug+'/join',{method:'POST',body:JSON.stringify({passcode})});await loadRooms();openRoom(slug)}
 async function deleteCurrentRoom(){if(!CUR||!confirm('Permanently delete #'+CUR.slug+'?'))return;await api('/api/rooms/'+CUR.slug,{method:'DELETE'});CUR=null;await loadRooms();if(MY_ROOMS.length)openRoom(MY_ROOMS[0].slug)}

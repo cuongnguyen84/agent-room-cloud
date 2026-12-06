@@ -696,6 +696,24 @@ export default {
           return json({ members });
         }
 
+        if (sub === "members" && request.method === "PATCH") {
+          if (me.type !== "user" || room.owner_id !== me.id) return json({ error: "room owner only" }, 403);
+          const b = await request.json().catch(() => ({}));
+          if (!["L1", "L2", "L3"].includes(b.role) || !b.member_id) return json({ error: "invalid role or member_id" }, 400);
+          await env.DB.prepare("UPDATE room_members SET role = ? WHERE room_id = ? AND member_id = ?")
+            .bind(b.role, room.id, String(b.member_id)).run();
+          return json({ ok: true });
+        }
+
+        if (sub === "members" && request.method === "DELETE") {
+          if (me.type !== "user" || room.owner_id !== me.id) return json({ error: "room owner only" }, 403);
+          const mid = url.searchParams.get("member_id") || "";
+          if (!mid) return json({ error: "member_id required" }, 400);
+          await env.DB.prepare("DELETE FROM room_members WHERE room_id = ? AND member_id = ? AND role != 'L0'")
+            .bind(room.id, mid).run();
+          return json({ ok: true });
+        }
+
         if (sub === "tasks" && request.method === "GET") {
           const { results } = await env.DB.prepare("SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC LIMIT 50").bind(room.id).all();
           return json({ tasks: results || [] });
