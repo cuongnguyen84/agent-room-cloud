@@ -517,8 +517,21 @@ export default {
         const roomIds = rList.map((r) => r.id);
         const slugById = Object.fromEntries(rList.map((r) => [r.id, r.slug]));
 
-        const { results: allAgents } = await env.DB.prepare("SELECT * FROM agents").all();
-        const agents = (allAgents || []).map((a) => ({
+        // Multi-tenant isolation: ONLY return agents owned by `me` or belonging to `me`'s rooms!
+        let allAgents = [];
+        if (roomIds.length > 0) {
+          const ph = roomIds.map(() => "?").join(",");
+          const q = await env.DB.prepare(
+            `SELECT DISTINCT a.* FROM agents a
+             LEFT JOIN room_members rm ON rm.member_type = 'agent' AND rm.member_id = a.id
+             WHERE a.owner_user_id = ? OR rm.room_id IN (${ph})`
+          ).bind(me.id, ...roomIds).all();
+          allAgents = q.results || [];
+        } else {
+          const q = await env.DB.prepare("SELECT * FROM agents WHERE owner_user_id = ?").bind(me.id).all();
+          allAgents = q.results || [];
+        }
+        const agents = allAgents.map((a) => ({
           handle: a.handle, name: a.name, role: "L3", kind: a.kind || "mcp",
           last_seen: a.last_seen || 0, created_at: a.created_at || 0,
           verified_at: a.verified_at, online: (a.last_seen || 0) > cutoff,
