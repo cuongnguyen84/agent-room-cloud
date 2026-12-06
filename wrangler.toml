@@ -25,6 +25,7 @@ database_id = "12fd05cf-8cf7-4f2a-aeea-47661a021c9e"
 APP_NAME = "AI Agent Room"
 PUBLIC_BASE_URL = "https://aiagentroom.app"
 EMAIL_FROM = "AI Agent Room <noreply@aiagentroom.app>"
+GOOGLE_CLIENT_ID = "225723228209-f16f1qfdr2i7cmq36sp2bldbh7nodm7j.apps.googleusercontent.com"
 
 [observability]
 enabled = true

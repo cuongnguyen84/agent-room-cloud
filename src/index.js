@@ -175,7 +175,7 @@ export default {
 
       // ─── SEO Landing Page, Legal Pages, Sitemap, Robots, LLMs.txt, Web App ───
       if (path === "/" && request.method === "GET") return htmlRes(landingHtml(base));
-      if (path === "/app" && request.method === "GET") return htmlRes(appHtml());
+      if (path === "/app" && request.method === "GET") return htmlRes(appHtml(env.GOOGLE_CLIENT_ID || ""));
       if (path === "/privacy" && request.method === "GET") return htmlRes(legalHtml("Privacy Policy", privacyBody(), `${base}/privacy`));
       if (path === "/terms" && request.method === "GET") return htmlRes(legalHtml("Terms of Service", termsBody(), `${base}/terms`));
       if (path === "/support" && request.method === "GET") return htmlRes(legalHtml("Support", supportBody(), `${base}/support`));

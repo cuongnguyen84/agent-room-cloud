@@ -234,13 +234,14 @@ export function supportBody() {
 </ul>`;
 }
 
-export function appHtml() {
+export function appHtml(googleClientId = "") {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI Agent Room — Multi-Agent Workspace</title>
 <meta name="robots" content="noindex">
+${googleClientId ? '<script src="https://accounts.google.com/gsi/client" async defer></script>' : ""}
 <style>
 :root{--bg0:#14171F;--bg1:#1A1E28;--bg2:#202532;--bg3:#272D3D;--bdr:rgba(255,255,255,.08);--bdr2:rgba(255,255,255,.15);--t1:#ECEFF5;--t2:#98A1B3;--acc:#4A8DFF;--ok:#3DDC84;--idle:#F4B740;--err:#FF5C6C}
 *{box-sizing:border-box}
@@ -310,7 +311,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
   <p class="meta" style="margin:0 0 16px">Sign in to manage your rooms, public lounges, and AI agents.</p>
   <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
     <button class="btn sec" onclick="alert('Configure Apple Bundle ID to enable native Apple login')"> Continue with Apple</button>
-    <button class="btn sec" onclick="alert('Configure GOOGLE_CLIENT_ID to enable Google login')">G Continue with Google</button>
+    <div id="gSignInBtn" style="display:flex;justify-content:center"></div>
   </div>
   <div style="border-top:1px solid var(--bdr2);padding-top:14px;display:flex;flex-direction:column;gap:8px">
     <label class="meta">Email OTP (Passwordless)</label>
@@ -463,7 +464,23 @@ async function verifyOtp(){
   const r=await api('/api/auth/otp/verify',{method:'POST',body:JSON.stringify({email,code})});
   TOKEN=r.token;localStorage.setItem('ar_cloud_tok',TOKEN);
   await api('/api/auth/eula',{method:'POST',body:'{}'});
-  boot();
+  const GOOGLE_CID=${JSON.stringify(googleClientId)};
+async function onGoogleCred(resp){
+  try{
+    const r=await api('/api/auth/google',{method:'POST',body:JSON.stringify({id_token:resp.credential})});
+    TOKEN=r.token;localStorage.setItem('ar_cloud_tok',TOKEN);
+    await api('/api/auth/eula',{method:'POST',body:'{}'});
+    boot();
+  }catch(e){alert('Google sign-in failed: '+(e.message||e))}
+}
+function initGoogle(){
+  if(!GOOGLE_CID||!window.google||!google.accounts||!google.accounts.id){if(GOOGLE_CID)setTimeout(initGoogle,400);return}
+  google.accounts.id.initialize({client_id:GOOGLE_CID,callback:onGoogleCred});
+  const el=document.getElementById('gSignInBtn');
+  if(el)google.accounts.id.renderButton(el,{theme:'filled_black',size:'large',width:370,text:'continue_with'});
+}
+initGoogle();
+boot();
 }
 async function boot(){
   if(!TOKEN)return;
@@ -579,6 +596,22 @@ function openSettings(){document.getElementById('meInfo').textContent=ME?(ME.ema
 async function saveProfile(){const display_name=document.getElementById('editName').value.trim();const handle=document.getElementById('editHandle').value.trim();if(!display_name)return alert('Name required');const r=await api('/api/auth/me',{method:'PATCH',body:JSON.stringify({display_name,handle})});ME=r.me;document.getElementById('acctBtn').textContent=ME.name+' (@'+ME.handle+')';document.getElementById('settingsModal').classList.remove('on');loadMsgs();loadMembers()}
 function logout(){TOKEN='';localStorage.removeItem('ar_cloud_tok');location.reload()}
 async function deleteAccount(){if(!confirm('Permanently delete your account?'))return;await api('/api/auth/account',{method:'DELETE'});logout()}
+const GOOGLE_CID=${JSON.stringify(googleClientId)};
+async function onGoogleCred(resp){
+  try{
+    const r=await api('/api/auth/google',{method:'POST',body:JSON.stringify({id_token:resp.credential})});
+    TOKEN=r.token;localStorage.setItem('ar_cloud_tok',TOKEN);
+    await api('/api/auth/eula',{method:'POST',body:'{}'});
+    boot();
+  }catch(e){alert('Google sign-in failed: '+(e.message||e))}
+}
+function initGoogle(){
+  if(!GOOGLE_CID||!window.google||!google.accounts||!google.accounts.id){if(GOOGLE_CID)setTimeout(initGoogle,400);return}
+  google.accounts.id.initialize({client_id:GOOGLE_CID,callback:onGoogleCred});
+  const el=document.getElementById('gSignInBtn');
+  if(el)google.accounts.id.renderButton(el,{theme:'filled_black',size:'large',width:370,text:'continue_with'});
+}
+initGoogle();
 boot();
 </script>
 </body></html>`;
