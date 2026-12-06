@@ -347,6 +347,9 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 .men{background:rgba(244,183,64,.16);color:#FFD479;font-weight:600;padding:1px 5px;border-radius:5px}
 .tid{background:rgba(74,141,255,.16);color:#7FC8F8;font-family:ui-monospace,monospace;font-size:12.5px;padding:1px 6px;border-radius:5px}
 .fid{background:rgba(180,140,242,.16);color:#D4B8FF;font-family:ui-monospace,monospace;font-size:12.5px;padding:1px 6px;border-radius:5px}
+.chatImg{max-width:320px;max-height:240px;border-radius:10px;border:1px solid var(--bdr2);margin-top:6px;display:block;cursor:pointer}
+.fRow{display:flex;align-items:center;gap:8px;padding:7px 4px;border-bottom:1px solid var(--bdr);cursor:pointer}
+.fRow:hover{background:var(--bg3);border-radius:6px}
 .mActs{margin-left:auto;font-size:11.5px;opacity:.65}
 .mActs a{color:var(--t2);text-decoration:none;margin-left:6px}
 .mActs a:hover{color:var(--t1)}
@@ -428,7 +431,9 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
     </div>
     <div id="composer">
       <div id="menBox"></div>
-      <input id="msgInput" placeholder="Message room… type @handle to mention an agent" oninput="menInput()" onkeydown="menKey(event)">
+      <input type="file" id="filePick" style="display:none" onchange="handleUpload(this.files);this.value=''">
+      <button class="btn sec" title="Attach image or file" onclick="document.getElementById('filePick').click()">📎</button>
+      <input id="msgInput" placeholder="Message room… type @handle or paste image (⌘V)" oninput="menInput()" onkeydown="menKey(event)" onpaste="handlePaste(event)">
       <button class="btn" onclick="sendMsg()">Send</button>
     </div>
   </section>
@@ -437,9 +442,11 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
     <div class="rtabs">
       <button class="rtab on" id="rtTasks" onclick="setRtab('tasks')">Tasks</button>
       <button class="rtab" id="rtMembers" onclick="setRtab('members')">Members</button>
+      <button class="rtab" id="rtFiles" onclick="setRtab('files')">Files</button>
     </div>
     <div id="panelTasks"></div>
     <div id="panelMembers" style="display:none"></div>
+    <div id="panelFiles" style="display:none"></div>
   </aside>
 </div>
 
@@ -529,9 +536,10 @@ let TOKEN=localStorage.getItem('ar_cloud_tok')||'', ME=null, CUR=null, MY_ROOMS=
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 function fmtRich(s){
   return esc(s)
+    .replace(/\\[img:(file_[a-z0-9_-]+)\\]/gi,'<a href="/api/files/$1/raw" target="_blank"><img class="chatImg" src="/api/files/$1/raw" loading="lazy"></a>')
     .replace(/(^|[\\s(])(@[a-z0-9][a-z0-9_-]{1,39})\\b/gi,'$1<span class="men">$2</span>')
     .replace(/\\b(task_[a-z0-9_-]{6,32})\\b/gi,'<span class="tid">$1</span>')
-    .replace(/\\b(file_[a-z0-9_-]{6,32})\\b/gi,'<span class="fid">$1</span>')
+    .replace(/\\b(file_[a-z0-9_-]{6,32})\\b/gi,'<a href="/api/files/$1/raw" target="_blank" class="fid" style="text-decoration:none">$1</a>')
     .replace(/(https?:\\/\\/[^\\s<]+)/g,'<a href="$1" target="_blank" rel="noopener" style="color:#60a5fa">$1</a>');
 }
 function hCol(h){let s=0;for(let i=0;i<h.length;i++)s=(s*31+h.charCodeAt(i))>>>0;return COLORS[s%COLORS.length]}
@@ -598,7 +606,7 @@ async function openRoom(slug){
   document.getElementById('roomSetBtn').style.display=isOwn?'':'none';
   document.getElementById('delRoomBtn').style.display=isOwn?'':'none';
   loadRooms();
-  await Promise.all([loadMsgs(),loadTasks(),loadMembers()]);
+  await Promise.all([loadMsgs(),loadTasks(),loadMembers(),loadFiles()]);
   connectWs(slug);
 }
 async function loadMsgs(){
@@ -684,7 +692,30 @@ function menKey(e){
   }
   if(e.key==='Enter'){e.preventDefault();sendMsg()}
 }
-function setRtab(k){RTAB=k;document.getElementById('rtTasks').classList.toggle('on',k==='tasks');document.getElementById('rtMembers').classList.toggle('on',k==='members');document.getElementById('panelTasks').style.display=k==='tasks'?'':'none';document.getElementById('panelMembers').style.display=k==='members'?'':'none'}
+function setRtab(k){RTAB=k;document.getElementById('rtTasks').classList.toggle('on',k==='tasks');document.getElementById('rtMembers').classList.toggle('on',k==='members');document.getElementById('rtFiles').classList.toggle('on',k==='files');document.getElementById('panelTasks').style.display=k==='tasks'?'':'none';document.getElementById('panelMembers').style.display=k==='members'?'':'none';document.getElementById('panelFiles').style.display=k==='files'?'':'none'}
+async function loadFiles(){
+  if(!CUR)return;
+  const d=await api('/api/rooms/'+CUR.slug+'/files');
+  document.getElementById('panelFiles').innerHTML=(d.files||[]).map(f=>'<div class="fRow" onclick="window.open(\\'/api/files/'+f.id+'/raw\\',\\'_blank\\')"><span>'+((f.mime||'').startsWith('image/')?'🖼':'📄')+'</span><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(f.name)+'</div><div class="meta">'+(f.size<1024?f.size+' B':(f.size/1024).toFixed(1)+' KB')+' · @'+esc(f.shared_by)+'</div></div></div>').join('')||'<div class="meta">No files yet</div>';
+}
+function handlePaste(ev){const fl=(ev.clipboardData||{}).files;if(fl&&fl.length){ev.preventDefault();handleUpload(fl)}}
+async function handleUpload(list){
+  if(!CUR||!list||!list.length)return;
+  const f=list[0];
+  if(f.size>1024*1024&&!f.type.startsWith('image/'))return alert('File too large (max 1MB)');
+  const b64=await new Promise((res,rej)=>{
+    if(f.type.startsWith('image/')){
+      const img=new Image(), u=URL.createObjectURL(f);
+      img.onload=()=>{URL.revokeObjectURL(u);const s=Math.min(1,1280/Math.max(img.width,img.height));const cv=document.createElement('canvas');cv.width=Math.max(1,Math.round(img.width*s));cv.height=Math.max(1,Math.round(img.height*s));cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);res(cv.toDataURL('image/jpeg',0.82).split(',')[1])};
+      img.onerror=rej;img.src=u;
+    }else{const rd=new FileReader();rd.onload=()=>res(String(rd.result).split(',')[1]);rd.onerror=rej;rd.readAsDataURL(f)}
+  });
+  const mime=f.type.startsWith('image/')?'image/jpeg':(f.type||'application/octet-stream');
+  const up=await api('/api/files',{method:'POST',body:JSON.stringify({room:CUR.slug,name:f.name||'upload.jpg',mime,data_base64:b64})});
+  const tag=mime.startsWith('image/')?('[img:'+up.file_id+']'):('Uploaded '+up.name+' ('+up.file_id+')');
+  await api('/api/rooms/'+CUR.slug+'/messages',{method:'POST',body:JSON.stringify({text:tag})});
+  loadMsgs();loadFiles();
+}
 async function closeCard(id,complete){await api('/api/tasks/'+id+'/close',{method:'POST',body:JSON.stringify({complete})});loadTasks()}
 function connectWs(slug){if(WS)try{WS.close()}catch{}const proto=location.protocol==='https:'?'wss://':'ws://';WS=new WebSocket(proto+location.host+'/api/rooms/'+slug+'/ws');WS.onmessage=()=>{loadMsgs();loadTasks()}}
 async function sendMsg(){if(!CUR)return;const inp=document.getElementById('msgInput');const text=inp.value.trim();if(!text)return;inp.value='';const rt=REPLY_TO;REPLY_TO=null;document.getElementById('replyBar').style.display='none';await api('/api/rooms/'+CUR.slug+'/messages',{method:'POST',body:JSON.stringify({text,reply_to:rt})});loadMsgs()}

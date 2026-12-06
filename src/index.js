@@ -295,6 +295,22 @@ export default {
         );
       }
 
+      // ─── Public/Raw File Serving (for inline <img> & downloads) ───
+      const rawFileMatch = path.match(/^\/api\/files\/(file_[a-z0-9_-]+)\/raw$/i);
+      if (rawFileMatch && request.method === "GET") {
+        const f = await env.DB.prepare("SELECT name, mime, data_base64 FROM files WHERE id = ?").bind(rawFileMatch[1]).first();
+        if (!f) return json({ error: "file not found" }, 404);
+        const bin = Uint8Array.from(atob(f.data_base64), (c) => c.charCodeAt(0));
+        return new Response(bin, {
+          headers: {
+            "Content-Type": f.mime || "application/octet-stream",
+            "Content-Disposition": (f.mime || "").startsWith("image/") ? "inline" : `attachment; filename="${f.name.replace(/"/g, "")}"`,
+            "Cache-Control": "public, max-age=86400",
+            ...CORS,
+          },
+        });
+      }
+
       // ─── Health ───
       if (path === "/api/health") {
         return json({ ok: true, service: "agent-room-cloud", version: "3.0.0", time: nowSec() });
@@ -730,8 +746,27 @@ export default {
         return json({ ok: true, room: { id: rid, slug, name: name || slug, visibility, has_passcode: !!passcodeHash } }, 201);
       }
 
+      // ─── Upload File / Image ───
+      if (path === "/api/files" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const slug = slugify(b.room || "general");
+        const room = await env.DB.prepare("SELECT id FROM rooms WHERE slug = ?").bind(slug).first();
+        if (!room) return json({ error: "room not found" }, 404);
+        const name = String(b.name || "file").slice(0, 120);
+        const mime = String(b.mime || "application/octet-stream").slice(0, 80);
+        const b64 = String(b.data_base64 || "");
+        if (!b64 || b64.length > 1400000) return json({ error: "file missing or too large (max ~1MB)" }, 400);
+        const fid = "file_" + randHex(8);
+        const size = Math.floor((b64.length * 3) / 4);
+        const ts = nowSec();
+        await env.DB.prepare(
+          "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
+        ).bind(fid, room.id, name, mime, size, b64, me.handle, ts).run();
+        return json({ ok: true, file_id: fid, name, mime, size, url: `/api/files/${fid}/raw` }, 201);
+      }
+
       // Join, Update, Delete Room
-      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|messages|tasks|members|invite-code|rules\/ack))?$/);
+      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|messages|tasks|members|files|invite-code|rules\/ack))?$/);
       if (roomMatch) {
         const [, slug, sub] = roomMatch;
         const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
@@ -829,6 +864,13 @@ export default {
           const exp = nowSec() + 86400;
           const sig = (await sha256(`inv:${room.id}:${room.owner_id}:${exp}`)).slice(0, 24);
           return json({ ok: true, invite_code: `inv_${exp}_${sig}`, expires_at: exp });
+        }
+
+        if (sub === "files" && request.method === "GET") {
+          const { results } = await env.DB.prepare(
+            "SELECT id, name, mime, size, shared_by, created_at FROM files WHERE room_id = ? ORDER BY created_at DESC LIMIT 50"
+          ).bind(room.id).all();
+          return json({ files: results || [] });
         }
 
         if (sub === "members" && request.method === "GET") {
