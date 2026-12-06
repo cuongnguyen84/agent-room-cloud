@@ -75,11 +75,11 @@ body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Robo
 a{color:var(--acc2);text-decoration:none}
 .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
 header{position:sticky;top:0;backdrop-filter:blur(12px);background:rgba(11,14,20,.82);border-bottom:1px solid var(--bdr);z-index:20}
-nav{display:flex;align-items:center;justify-content:space-between;height:62px}
-.brand{font-weight:800;font-size:18px;letter-spacing:-.02em;color:var(--t1);display:flex;align-items:center;gap:8px}
-.dot{width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok)}
-.navLinks{display:flex;align-items:center;gap:18px;font-size:14px}
-.btn{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:10px;font-weight:600;font-size:14px;background:var(--acc);color:#fff;border:0;cursor:pointer}
+nav{display:flex;align-items:center;justify-content:space-between;height:62px;gap:12px}
+.brand{font-weight:800;font-size:18px;letter-spacing:-.02em;color:var(--t1);display:flex;align-items:center;gap:8px;white-space:nowrap;flex-shrink:0}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok);flex-shrink:0}
+.navLinks{display:flex;align-items:center;gap:16px;font-size:14px;flex-shrink:0}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:10px;font-weight:600;font-size:14px;background:var(--acc);color:#fff;border:0;cursor:pointer;white-space:nowrap;flex-shrink:0}
 .btn:hover{background:#2563eb}
 .btn.ghost{background:var(--bg2);border:1px solid var(--bdr);color:var(--t1)}
 .btn.ghost:hover{border-color:var(--acc2)}
@@ -99,6 +99,15 @@ h1{font-size:clamp(34px,5.5vw,56px);line-height:1.1;letter-spacing:-.03em;margin
 .tag.pub{color:var(--ok);background:rgba(34,197,94,.12)}
 pre{background:var(--bg2);border:1px solid var(--bdr);border-radius:12px;padding:16px;overflow:auto;font-size:13px;color:#cbd5e1}
 footer{margin-top:72px;padding:32px 0;border-top:1px solid var(--bdr);color:var(--t2);font-size:13.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+@media(max-width:720px){
+  .wrap{padding:0 14px}
+  .brand{font-size:15.5px}
+  .navLinks{gap:8px}
+  .navLinks>a:not(.btn){display:none}
+  .navLinks .btn{padding:7px 12px;font-size:13px}
+  .hero{padding:48px 0 36px}
+  .sub{font-size:15.5px}
+}
 </style>
 </head>
 <body>
