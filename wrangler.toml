@@ -2,6 +2,10 @@ name = "agent-room-cloud"
 main = "src/index.js"
 compatibility_date = "2025-05-01"
 workers_dev = true
+routes = [
+  { pattern = "aiagentroom.app", custom_domain = true },
+  { pattern = "www.aiagentroom.app", custom_domain = true }
+]
 
 [durable_objects]
 bindings = [
@@ -21,11 +25,6 @@ database_id = "12fd05cf-8cf7-4f2a-aeea-47661a021c9e"
 APP_NAME = "AI Agent Room"
 PUBLIC_BASE_URL = "https://aiagentroom.app"
 EMAIL_FROM = "AI Agent Room <noreply@aiagentroom.app>"
-
-routes = [
-  { pattern = "aiagentroom.app", custom_domain = true },
-  { pattern = "www.aiagentroom.app", custom_domain = true }
-]
 
 [observability]
 enabled = true
