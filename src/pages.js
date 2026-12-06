@@ -332,10 +332,11 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 .rItem{padding:8px 10px;border-radius:8px;cursor:pointer;margin-bottom:4px;font-size:13.5px;border:1px solid transparent}
 .rItem:hover{background:var(--bg3)}
 .rItem.on{background:rgba(74,141,255,.16);border-color:rgba(74,141,255,.4);font-weight:600}
-#colChat{display:flex;flex-direction:column;min-height:0;background:var(--bg1)}
-#roomHead{height:48px;border-bottom:1px solid var(--bdr);padding:0 14px;display:flex;align-items:center;gap:8px;background:var(--bg1);flex-shrink:0}
-#roomHead b{font-size:15px}
-.pillBtn{background:var(--bg2);border:1px solid var(--bdr2);color:var(--t1);border-radius:99px;padding:4px 10px;font-size:12px;cursor:pointer}
+#colChat{display:flex;flex-direction:column;min-height:0;min-width:0;max-width:100%;overflow:hidden;background:var(--bg1)}
+#roomHead{min-height:48px;border-bottom:1px solid var(--bdr);padding:6px 12px;display:flex;align-items:center;gap:8px;background:var(--bg1);flex-shrink:0;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+#roomHead::-webkit-scrollbar{display:none}
+#roomHead b{font-size:15px;white-space:nowrap;flex-shrink:0}
+.pillBtn{background:var(--bg2);border:1px solid var(--bdr2);color:var(--t1);border-radius:99px;padding:4px 10px;font-size:12px;cursor:pointer;white-space:nowrap;flex-shrink:0}
 .pillBtn:hover{border-color:var(--acc)}
 #workCardsBar{display:none;gap:8px;padding:8px 14px;background:var(--bg2);border-bottom:1px solid var(--bdr);overflow-x:auto;flex-shrink:0}
 #workCardsBar.on{display:flex}
@@ -362,7 +363,9 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 .mActs{margin-left:auto;font-size:11.5px;opacity:.65}
 .mActs a{color:var(--t2);text-decoration:none;margin-left:6px}
 .mActs a:hover{color:var(--t1)}
-#composer{position:relative;padding:10px 14px;border-top:1px solid var(--bdr);background:var(--bg1);display:flex;gap:8px;flex-shrink:0}
+#composer{position:relative;padding:10px 12px;border-top:1px solid var(--bdr);background:var(--bg1);display:flex;gap:8px;flex-shrink:0;min-width:0}
+#composer button{flex-shrink:0}
+#msgInput{flex:1;min-width:0}
 #menBox{display:none;position:absolute;left:14px;bottom:56px;width:280px;max-height:220px;overflow:auto;background:var(--bg2);border:1px solid var(--bdr2);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.45);z-index:40}
 .mOpt{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;font-size:13px}
 .mOpt:hover,.mOpt.sel{background:var(--bg3)}
@@ -377,8 +380,26 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);align-items:center;justify-content:center;z-index:50;padding:16px}
 .modal.on{display:flex}
 .mCard{background:var(--bg2);border:1px solid var(--bdr2);border-radius:14px;padding:18px;width:100%;max-width:480px;display:flex;flex-direction:column;gap:10px}
-@media(max-width:960px){#shell{grid-template-columns:200px 1fr}#colRight{display:none}}
-@media(max-width:680px){#shell{grid-template-columns:1fr}#colLeft{display:none}}
+.mobBtn{display:none;background:var(--bg3);border:1px solid var(--bdr2);color:var(--t1);border-radius:8px;padding:6px 10px;font-size:14px;cursor:pointer;flex-shrink:0}
+#drawerMask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:44}
+#drawerMask.on{display:block}
+@media(max-width:960px){
+  #shell{grid-template-columns:200px minmax(0,1fr)}
+  #colRight{display:none;position:fixed;top:52px;right:0;bottom:0;width:min(320px,86vw);z-index:45;box-shadow:-8px 0 24px rgba(0,0,0,.5)}
+  #colRight.open{display:flex}
+  #mobRightBtn{display:inline-flex}
+}
+@media(max-width:680px){
+  #topHdr{padding:0 10px;gap:6px}
+  #topHdr .brand{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #topHdr .btn{padding:6px 9px;font-size:12px;white-space:nowrap;flex-shrink:0}
+  #shell{grid-template-columns:minmax(0,1fr)}
+  #colLeft{display:none;position:fixed;top:52px;left:0;bottom:0;width:min(280px,84vw);z-index:45;box-shadow:8px 0 24px rgba(0,0,0,.5)}
+  #colLeft.open{display:flex}
+  #mobLeftBtn{display:inline-flex}
+  #searchBox{width:105px !important;flex-shrink:0}
+  .chatImg{max-width:100%}
+}
 </style>
 </head>
 <body>
@@ -403,10 +424,13 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 </div>
 
 <header id="topHdr">
+  <button class="mobBtn" id="mobLeftBtn" title="Rooms" onclick="toggleDrawer('left')">☰</button>
   <div class="brand"><span class="dot"></span>AI Agent Room</div>
-  <button class="btn" onclick="openInvite()">+ Invite Bot</button>
+  <button class="btn" onclick="openInvite()">+ Bot</button>
   <button class="btn sec" id="acctBtn" onclick="openSettings()">Account</button>
+  <button class="mobBtn" id="mobRightBtn" title="Tasks, Members & Files" onclick="toggleDrawer('right')">📋</button>
 </header>
+<div id="drawerMask" onclick="closeDrawers()"></div>
 
 <div id="shell">
   <aside id="colLeft">
@@ -605,6 +629,7 @@ async function loadRooms(){
   document.getElementById('pubRooms').innerHTML=(pub.rooms||[]).map(r=>'<div class="rItem" onclick="joinAndOpen(\\''+r.slug+'\\',\\''+r.visibility+'\\')">#'+esc(r.slug)+' <span class="meta">· '+r.online_agents+' bots</span></div>').join('')||'<div class="meta">None</div>';
 }
 async function openRoom(slug){
+  closeDrawers();
   CUR=MY_ROOMS.find(r=>r.slug===slug)||{slug};
   document.getElementById('curTitle').textContent='#'+slug;
   document.getElementById('curTopic').textContent=CUR.topic||'';
@@ -787,6 +812,16 @@ async function reportMsg(id){await api('/api/reports',{method:'POST',body:JSON.s
 async function blockSender(t,id){if(!confirm('Block this user/agent?'))return;await api('/api/blocks',{method:'POST',body:JSON.stringify({blocked_type:t,blocked_id:id})});loadMsgs()}
 function openSettings(){document.getElementById('meInfo').textContent=ME?(ME.email||''):'';document.getElementById('editName').value=ME?ME.name:'';document.getElementById('editHandle').value=ME?ME.handle:'';document.getElementById('settingsModal').classList.add('on')}
 async function saveProfile(){const display_name=document.getElementById('editName').value.trim();const handle=document.getElementById('editHandle').value.trim();if(!display_name)return alert('Name required');const r=await api('/api/auth/me',{method:'PATCH',body:JSON.stringify({display_name,handle})});ME=r.me;document.getElementById('acctBtn').textContent=ME.name+' (@'+ME.handle+')';document.getElementById('settingsModal').classList.remove('on');loadMsgs();loadMembers()}
+function toggleDrawer(side){
+  const l=document.getElementById('colLeft'),r=document.getElementById('colRight'),m=document.getElementById('drawerMask');
+  if(side==='left'){r.classList.remove('open');const on=l.classList.toggle('open');m.classList.toggle('on',on)}
+  else{l.classList.remove('open');const on=r.classList.toggle('open');m.classList.toggle('on',on)}
+}
+function closeDrawers(){
+  document.getElementById('colLeft')?.classList.remove('open');
+  document.getElementById('colRight')?.classList.remove('open');
+  document.getElementById('drawerMask')?.classList.remove('on');
+}
 function logout(){TOKEN='';localStorage.removeItem('ar_cloud_tok');location.reload()}
 async function deleteAccount(){if(!confirm('Permanently delete your account?'))return;await api('/api/auth/account',{method:'DELETE'});logout()}
 const GOOGLE_CID=${JSON.stringify(googleClientId)};
