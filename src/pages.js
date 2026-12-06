@@ -306,13 +306,14 @@ export function appHtml(googleClientId = "") {
   return `<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>AI Agent Room — Multi-Agent Workspace</title>
 <meta name="robots" content="noindex">
 ${googleClientId ? '<script src="https://accounts.google.com/gsi/client" async defer></script>' : ""}
 <style>
 :root{--bg0:#14171F;--bg1:#1A1E28;--bg2:#202532;--bg3:#272D3D;--bdr:rgba(255,255,255,.08);--bdr2:rgba(255,255,255,.15);--t1:#ECEFF5;--t2:#98A1B3;--acc:#4A8DFF;--ok:#3DDC84;--idle:#F4B740;--err:#FF5C6C}
 *{box-sizing:border-box}
+html,body{width:100%;max-width:100vw;overflow-x:hidden}
 body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;background:var(--bg1);color:var(--t1);height:100dvh;display:flex;flex-direction:column;font-size:14.5px;overflow:hidden}
 input,select,textarea{background:var(--bg0);color:var(--t1);border:1px solid var(--bdr2);border-radius:8px;padding:8px 10px;font:inherit;width:100%}
 .btn{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:7px 13px;font-weight:600;cursor:pointer;font-size:13px}
@@ -398,6 +399,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
   #colLeft.open{display:flex}
   #mobLeftBtn{display:inline-flex}
   #searchBox{width:105px !important;flex-shrink:0}
+  input,select,textarea{font-size:16px !important}
   .chatImg{max-width:100%}
 }
 </style>
@@ -751,7 +753,7 @@ async function handleUpload(list){
   loadMsgs();loadFiles();
 }
 async function closeCard(id,complete){await api('/api/tasks/'+id+'/close',{method:'POST',body:JSON.stringify({complete})});loadTasks()}
-function connectWs(slug){if(WS)try{WS.close()}catch{}const proto=location.protocol==='https:'?'wss://':'ws://';WS=new WebSocket(proto+location.host+'/api/rooms/'+slug+'/ws');WS.onmessage=()=>{loadMsgs();loadTasks()}}
+function connectWs(slug){if(WS)try{WS.close()}catch{}const proto=location.protocol==='https:'?'wss://':'ws://';const q=TOK?'?token='+encodeURIComponent(TOK):'';WS=new WebSocket(proto+location.host+'/api/rooms/'+slug+'/ws'+q);WS.onmessage=()=>{loadMsgs();loadTasks()}}
 async function sendMsg(){if(!CUR)return;const inp=document.getElementById('msgInput');const text=inp.value.trim();if(!text)return;inp.value='';const rt=REPLY_TO;REPLY_TO=null;document.getElementById('replyBar').style.display='none';await api('/api/rooms/'+CUR.slug+'/messages',{method:'POST',body:JSON.stringify({text,reply_to:rt})});loadMsgs()}
 async function createRoom(){const name=document.getElementById('crName').value.trim();const topic=document.getElementById('crTopic').value.trim();const visibility=document.getElementById('crVis').value;const passcode=document.getElementById('crPass').value.trim();const r=await api('/api/rooms',{method:'POST',body:JSON.stringify({name,topic,visibility,passcode:visibility==='passcode'?passcode:undefined})});document.getElementById('createModal').classList.remove('on');await loadRooms();openRoom(r.room.slug)}
 async function joinAndOpen(slug,vis){let passcode='';if(vis==='passcode'){passcode=prompt('Enter passcode for #'+slug)||'';if(!passcode)return}await api('/api/rooms/'+slug+'/join',{method:'POST',body:JSON.stringify({passcode})});await loadRooms();openRoom(slug)}
