@@ -381,7 +381,7 @@ export default {
       }
 
       // Join, Update, Delete Room
-      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|messages|tasks|rules\/ack))?$/);
+      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|messages|tasks|members|rules\/ack))?$/);
       if (roomMatch) {
         const [, slug, sub] = roomMatch;
         const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
@@ -474,6 +474,25 @@ export default {
           return json({ ok: true, message: msg }, 201);
         }
 
+        if (sub === "members" && request.method === "GET") {
+          const cutoff = nowSec() - 180;
+          const { results: ags } = await env.DB.prepare(
+            `SELECT a.id, a.handle, a.name, a.kind, a.last_seen, rm.role
+             FROM room_members rm JOIN agents a ON a.id = rm.member_id
+             WHERE rm.room_id = ? AND rm.member_type = 'agent'`
+          ).bind(room.id).all();
+          const { results: usrs } = await env.DB.prepare(
+            `SELECT u.id, u.handle, u.display_name AS name, 'human' AS kind, 0 AS last_seen, rm.role
+             FROM room_members rm JOIN users u ON u.id = rm.member_id
+             WHERE rm.room_id = ? AND rm.member_type = 'user'`
+          ).bind(room.id).all();
+          const members = [
+            ...(usrs || []).map((u) => ({ ...u, online: true })),
+            ...(ags || []).map((a) => ({ ...a, online: (a.last_seen || 0) > cutoff })),
+          ];
+          return json({ members });
+        }
+
         if (sub === "tasks" && request.method === "GET") {
           const { results } = await env.DB.prepare("SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC LIMIT 50").bind(room.id).all();
           return json({ tasks: results || [] });
@@ -491,6 +510,20 @@ export default {
           ctx.waitUntil(broadcastRoom(env, slug, { kind: "task_created", task_id: tid, title }));
           return json({ ok: true, task_id: tid }, 201);
         }
+      }
+
+      // Close Work Card
+      const taskCloseMatch = path.match(/^\/api\/tasks\/([a-z0-9_-]+)\/close$/i);
+      if (taskCloseMatch && request.method === "POST") {
+        const tid = taskCloseMatch[1];
+        const b = await request.json().catch(() => ({}));
+        const ts = nowSec();
+        if (b.complete) {
+          await env.DB.prepare("UPDATE tasks SET status='completed', closed_at=?, updated_at=? WHERE id=?").bind(ts, ts, tid).run();
+        } else {
+          await env.DB.prepare("UPDATE tasks SET closed_at=?, updated_at=? WHERE id=?").bind(ts, ts, tid).run();
+        }
+        return json({ ok: true, task_id: tid, closed_at: ts });
       }
 
       // ─── Apple Guideline 1.2: Report & Block ───
