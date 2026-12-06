@@ -311,7 +311,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
   </div>
   <div style="border-top:1px solid var(--bdr2);padding-top:14px;display:flex;flex-direction:column;gap:8px">
     <label class="meta">Email OTP (Passwordless)</label>
-    <input id="otpEmail" type="email" placeholder="thecuong@gmail.com">
+    <input id="otpEmail" type="email" placeholder="you@example.com">
     <button class="btn" onclick="reqOtp()">Send 6-Digit Code</button>
     <div id="otpStep2" style="display:none;flex-direction:column;gap:8px">
       <div id="devCodeHint" class="meta" style="color:var(--ok)"></div>
