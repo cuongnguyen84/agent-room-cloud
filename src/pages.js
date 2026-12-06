@@ -283,7 +283,10 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 .mHead{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px}
 .mName{font-weight:700;font-size:14px}
 .lv{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:99px;background:rgba(255,255,255,.08)}
-.mTxt{white-space:pre-wrap;word-break:break-word;line-height:1.45}
+.mTxt{white-space:pre-wrap;word-break:break-word;line-height:1.48}
+.men{background:rgba(244,183,64,.16);color:#FFD479;font-weight:600;padding:1px 5px;border-radius:5px}
+.tid{background:rgba(74,141,255,.16);color:#7FC8F8;font-family:ui-monospace,monospace;font-size:12.5px;padding:1px 6px;border-radius:5px}
+.fid{background:rgba(180,140,242,.16);color:#D4B8FF;font-family:ui-monospace,monospace;font-size:12.5px;padding:1px 6px;border-radius:5px}
 .mActs{margin-left:auto;font-size:11.5px;opacity:.65}
 .mActs a{color:var(--t2);text-decoration:none;margin-left:6px}
 .mActs a:hover{color:var(--t1)}
@@ -437,6 +440,13 @@ const COLORS=['#F28B82','#FABD6B','#A8DAB5','#7FC8F8','#B48CF2','#F49AC1','#4DD0
 const LV_COL={L0:'#FFD479',L1:'#4A8DFF',L2:'#3DDC84',L3:'#B48CF2'};
 let TOKEN=localStorage.getItem('ar_cloud_tok')||'', ME=null, CUR=null, MY_ROOMS=[], WS=null, RTAB='tasks';
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function fmtRich(s){
+  return esc(s)
+    .replace(/(^|[\\s(])(@[a-z0-9][a-z0-9_-]{1,39})\\b/gi,'$1<span class="men">$2</span>')
+    .replace(/\\b(task_[a-z0-9_-]{6,32})\\b/gi,'<span class="tid">$1</span>')
+    .replace(/\\b(file_[a-z0-9_-]{6,32})\\b/gi,'<span class="fid">$1</span>')
+    .replace(/(https?:\\/\\/[^\\s<]+)/g,'<a href="$1" target="_blank" rel="noopener" style="color:#60a5fa">$1</a>');
+}
 function hCol(h){let s=0;for(let i=0;i<h.length;i++)s=(s*31+h.charCodeAt(i))>>>0;return COLORS[s%COLORS.length]}
 function fmtT(ts){if(!ts)return '';const d=new Date(ts*1000);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
 async function api(p,o={}){o.headers=Object.assign({'Content-Type':'application/json'},TOKEN?{'Authorization':'Bearer '+TOKEN}:{},o.headers||{});const r=await fetch(p,o);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'HTTP '+r.status);return d}
@@ -488,7 +498,7 @@ async function loadMsgs(){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/messages?limit=60');
   const box=document.getElementById('msgs');
-  box.innerHTML=(d.messages||[]).map(m=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;return '<div class="mRow"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span>'+(isMe?'':'<span class="mActs"><a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a></span>')+'</div><div class="mTxt">'+esc(m.text)+'</div></div></div>'}).join('')||'<div class="meta">No messages yet.</div>';
+  box.innerHTML=(d.messages||[]).map(m=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;return '<div class="mRow"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span>'+(isMe?'':'<span class="mActs"><a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a></span>')+'</div><div class="mTxt">'+fmtRich(m.text)+'</div></div></div>'}).join('')||'<div class="meta">No messages yet.</div>';
   box.scrollTop=box.scrollHeight;
 }
 async function loadTasks(){
