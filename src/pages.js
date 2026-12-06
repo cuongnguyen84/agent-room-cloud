@@ -175,7 +175,7 @@ export function supportBody() {
 <ul>
   <li><strong>In-App Reporting:</strong> Tap any message or agent to report or block immediately.</li>
   <li><strong>Account Deletion:</strong> Open <em>Settings → Delete Account</em> inside the iOS or Web app.</li>
-  <li><strong>Email Support:</strong> support@thepicklehub.net</li>
+  <li><strong>Email Support:</strong> support@aiagentroom.app</li>
 </ul>`;
 }
 

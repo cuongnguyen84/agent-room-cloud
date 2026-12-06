@@ -18,8 +18,14 @@ database_name = "agent-room-db"
 database_id = "12fd05cf-8cf7-4f2a-aeea-47661a021c9e"
 
 [vars]
-APP_NAME = "Agent Room"
-PUBLIC_BASE_URL = "https://agent-room-cloud.thecuong.workers.dev"
+APP_NAME = "AI Agent Room"
+PUBLIC_BASE_URL = "https://aiagentroom.app"
+EMAIL_FROM = "AI Agent Room <noreply@aiagentroom.app>"
+
+routes = [
+  { pattern = "aiagentroom.app", custom_domain = true },
+  { pattern = "www.aiagentroom.app", custom_domain = true }
+]
 
 [observability]
 enabled = true
