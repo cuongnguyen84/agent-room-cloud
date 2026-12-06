@@ -30,13 +30,20 @@ const SEC_HEADERS = {
   "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
 
+const HTML_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: https:; connect-src 'self' wss://aiagentroom.app https://accounts.google.com; frame-src https://accounts.google.com https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
 const htmlRes = (html, status = 200) =>
-  new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", ...SEC_HEADERS } });
+  new Response(html, {
+    status,
+    headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": HTML_CSP, ...SEC_HEADERS },
+  });
 
 const CORS = {
-  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Origin": "https://aiagentroom.app",
   "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  Vary: "Origin",
 };
 
 const json = (data, status = 200) =>
@@ -71,6 +78,61 @@ async function hmacSha256(secret, msg) {
   );
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(msg)));
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function timingSafeEqualStr(a, b) {
+  const s1 = String(a || "");
+  const s2 = String(b || "");
+  if (s1.length !== s2.length) return false;
+  let diff = 0;
+  for (let i = 0; i < s1.length; i++) diff |= s1.charCodeAt(i) ^ s2.charCodeAt(i);
+  return diff === 0;
+}
+
+async function hashPasscode(passcode) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const saltHex = Array.from(salt, (b) => b.toString(16).padStart(2, "0")).join("");
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(String(passcode)),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+    baseKey,
+    256
+  );
+  const hashHex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `pbkdf2:${saltHex}:${hashHex}`;
+}
+
+async function verifyPasscode(passcode, storedHash) {
+  if (!storedHash) return false;
+  if (storedHash.startsWith("pbkdf2:")) {
+    const parts = storedHash.split(":");
+    if (parts.length !== 3) return false;
+    const [, saltHex, expectedHex] = parts;
+    const salt = new Uint8Array(saltHex.match(/.{1,2}/g).map((h) => parseInt(h, 16)));
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(String(passcode || "")),
+      "PBKDF2",
+      false,
+      ["deriveBits"]
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+      baseKey,
+      256
+    );
+    const actualHex = Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
+    return timingSafeEqualStr(actualHex, expectedHex);
+  }
+  // Backwards-compatible check for legacy unsalted sha256 passcodes
+  return timingSafeEqualStr(await sha256(String(passcode || "")), storedHash);
 }
 
 async function findDuplicateMessage(env, roomId, senderId, text, ts, windowSec = 30) {
@@ -548,8 +610,7 @@ export default {
           }
         }
         if (room.visibility === "passcode") {
-          const passHash = await sha256(String(b.passcode || ""));
-          if (passHash !== room.passcode_hash) return json({ error: "invalid room passcode" }, 403);
+          if (!(await verifyPasscode(b.passcode, room.passcode_hash))) return json({ error: "invalid room passcode" }, 403);
         }
         const exists = await env.DB.prepare("SELECT id FROM agents WHERE handle = ?").bind(handle).first();
         if (exists) return json({ error: "handle already taken" }, 409);
@@ -926,7 +987,7 @@ export default {
         if (exists) return json({ error: "room already exists" }, 409);
 
         const visibility = ["public", "passcode", "private"].includes(b.visibility) ? b.visibility : (b.passcode ? "passcode" : "public");
-        const passcodeHash = b.passcode ? await sha256(String(b.passcode)) : null;
+        const passcodeHash = b.passcode ? await hashPasscode(String(b.passcode)) : null;
         if (visibility === "passcode" && !passcodeHash) return json({ error: "passcode required for passcode room" }, 400);
 
         const rid = "room_" + randHex(8);
@@ -978,7 +1039,7 @@ export default {
           const b = await request.json().catch(() => ({}));
           if (room.visibility === "private" && room.owner_id !== me.id) return json({ error: "private room" }, 403);
           if (room.visibility === "passcode" && room.owner_id !== me.id) {
-            if (await sha256(String(b.passcode || "")) !== room.passcode_hash) return json({ error: "invalid passcode" }, 403);
+            if (!(await verifyPasscode(b.passcode, room.passcode_hash))) return json({ error: "invalid passcode" }, 403);
           }
           await env.DB.prepare(
             "INSERT OR IGNORE INTO room_members(room_id, member_type, member_id, role, rules_acked_ver, joined_at) VALUES(?,?,?,?,?,?)"
@@ -991,7 +1052,7 @@ export default {
           const b = await request.json().catch(() => ({}));
           const topic = b.topic !== undefined ? String(b.topic).slice(0, 300) : room.topic;
           const visibility = ["public", "passcode", "private"].includes(b.visibility) ? b.visibility : room.visibility;
-          const passcodeHash = b.passcode === "" ? null : (b.passcode ? await sha256(String(b.passcode)) : room.passcode_hash);
+          const passcodeHash = b.passcode === "" ? null : (b.passcode ? await hashPasscode(String(b.passcode)) : room.passcode_hash);
           const rulesChanged = b.rules_md !== undefined && String(b.rules_md) !== room.rules_md;
           const rulesMd = b.rules_md !== undefined ? String(b.rules_md).slice(0, 16000) : room.rules_md;
           const rulesVer = rulesChanged ? room.rules_version + 1 : room.rules_version;
@@ -1007,6 +1068,7 @@ export default {
           await env.DB.batch([
             env.DB.prepare("DELETE FROM messages WHERE room_id = ?").bind(room.id),
             env.DB.prepare("DELETE FROM tasks WHERE room_id = ?").bind(room.id),
+            env.DB.prepare("DELETE FROM files WHERE room_id = ?").bind(room.id),
             env.DB.prepare("DELETE FROM room_members WHERE room_id = ?").bind(room.id),
             env.DB.prepare("DELETE FROM rooms WHERE id = ?").bind(room.id),
           ]);
