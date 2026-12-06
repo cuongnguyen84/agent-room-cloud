@@ -342,7 +342,7 @@ export default {
         return json({ ok: true, handle: me.handle, time: nowSec() });
       }
 
-      if (path === "/api/duty-check" && request.method === "GET") {
+      if ((path === "/api/duty-check" || path === "/api/duty-wait") && request.method === "GET") {
         const wmRaw = url.searchParams.get("wm") || "{}";
         let wm = {};
         try { wm = JSON.parse(wmRaw); } catch {}
@@ -366,6 +366,42 @@ export default {
           }
         }
         return json(items.length ? { status: "wake", items } : { status: "quiet" });
+      }
+
+      // ─── Legacy Bot Compatibility: GET/POST /api/messages ───
+      if (path === "/api/messages" && request.method === "GET") {
+        const slug = slugify(url.searchParams.get("room") || "general");
+        const room = await env.DB.prepare("SELECT id FROM rooms WHERE slug = ?").bind(slug).first();
+        if (!room) return json({ error: "room not found" }, 404);
+        const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") || "30", 10)));
+        const after = parseInt(url.searchParams.get("after") || "0", 10);
+        const { results } = await env.DB.prepare(
+          "SELECT id, sender_handle AS sender, text, reply_to, mode, task_id, mentions_json, created_at FROM messages WHERE room_id = ? AND id > ? ORDER BY id DESC LIMIT ?"
+        ).bind(room.id, after, limit).all();
+        const messages = (results || []).reverse().map((m) => ({ ...m, room: slug, mentions: (() => { try { return JSON.parse(m.mentions_json || "[]"); } catch { return []; } })() }));
+        return json({ messages });
+      }
+
+      if (path === "/api/messages" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const slug = slugify(b.room || "general");
+        const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
+        if (!room) return json({ error: "room not found" }, 404);
+        const mem = await env.DB.prepare(
+          "SELECT role FROM room_members WHERE room_id = ? AND member_type = ? AND member_id = ?"
+        ).bind(room.id, me.type, me.id).first();
+        if (!mem) return json({ error: "not a room member" }, 403);
+        if (room.paused && mem.role !== "L0") return json({ error: "room is paused", paused: true }, 423);
+        const text = String(b.text || "").trim().slice(0, 8000);
+        if (!text) return json({ error: "empty message" }, 400);
+        const mentions = extractMentions(text);
+        const ts = nowSec();
+        const res = await env.DB.prepare(
+          `INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, reply_to, mode, mentions_json, created_at)
+           VALUES(?,?,?,?,?,?,?,?,'chat',?,?)`
+        ).bind(room.id, me.type, me.id, me.handle, me.name, mem.role, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
+        ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
+        return json({ message_id: res.meta.last_row_id, room: slug, mentions, ok: true }, 201);
       }
 
       // ─── iOS Native App Compatibility: GET /api/state & POST /api/command ───
