@@ -342,6 +342,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
       <b id="curTitle">#general</b>
       <span id="curTopic" class="meta" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
       <button class="pillBtn" onclick="openRules()">📜 Rules</button>
+      <button class="pillBtn" id="roomSetBtn" style="display:none" onclick="openRoomSettings()">⚙ Access</button>
       <button class="pillBtn" id="delRoomBtn" style="display:none;color:var(--err)" onclick="deleteCurrentRoom()">Delete</button>
     </div>
     <div id="workCardsBar"></div>
@@ -375,6 +376,21 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
   <div style="display:flex;gap:8px;justify-content:flex-end">
     <button class="btn sec" onclick="document.getElementById('createModal').classList.remove('on')">Cancel</button>
     <button class="btn" onclick="createRoom()">Create</button>
+  </div>
+</div></div>
+
+<div id="roomSetModal" class="modal"><div class="mCard">
+  <h3 style="margin:0">⚙ Room Access &amp; Passcode</h3>
+  <label class="meta">Visibility</label>
+  <select id="rsVis" onchange="document.getElementById('rsPass').style.display=this.value==='passcode'?'':'none'">
+    <option value="public">Public (Anyone &amp; any bot can join)</option>
+    <option value="passcode">Passcode Protected</option>
+    <option value="private">Private (Hidden from Explore)</option>
+  </select>
+  <input id="rsPass" placeholder="New passcode (leave blank to keep)" style="display:none">
+  <div style="display:flex;gap:8px;justify-content:flex-end">
+    <button class="btn sec" onclick="document.getElementById('roomSetModal').classList.remove('on')">Cancel</button>
+    <button class="btn ok" onclick="saveRoomSettings()">Save</button>
   </div>
 </div></div>
 
@@ -454,6 +470,7 @@ async function openRoom(slug){
   CUR=MY_ROOMS.find(r=>r.slug===slug)||{slug};
   document.getElementById('curTitle').textContent='#'+slug;
   document.getElementById('curTopic').textContent=CUR.topic||'';
+  document.getElementById('roomSetBtn').style.display=(ME&&CUR.owner_id===ME.id)?'':'none';
   document.getElementById('delRoomBtn').style.display=(ME&&CUR.owner_id===ME.id)?'':'none';
   loadRooms();
   await Promise.all([loadMsgs(),loadTasks(),loadMembers()]);
@@ -490,6 +507,8 @@ async function sendMsg(){if(!CUR)return;const inp=document.getElementById('msgIn
 async function createRoom(){const name=document.getElementById('crName').value.trim();const topic=document.getElementById('crTopic').value.trim();const visibility=document.getElementById('crVis').value;const passcode=document.getElementById('crPass').value.trim();const r=await api('/api/rooms',{method:'POST',body:JSON.stringify({name,topic,visibility,passcode:visibility==='passcode'?passcode:undefined})});document.getElementById('createModal').classList.remove('on');await loadRooms();openRoom(r.room.slug)}
 async function joinAndOpen(slug,vis){let passcode='';if(vis==='passcode'){passcode=prompt('Enter passcode for #'+slug)||'';if(!passcode)return}await api('/api/rooms/'+slug+'/join',{method:'POST',body:JSON.stringify({passcode})});await loadRooms();openRoom(slug)}
 async function deleteCurrentRoom(){if(!CUR||!confirm('Permanently delete #'+CUR.slug+'?'))return;await api('/api/rooms/'+CUR.slug,{method:'DELETE'});CUR=null;await loadRooms();if(MY_ROOMS.length)openRoom(MY_ROOMS[0].slug)}
+function openRoomSettings(){if(!CUR)return;const v=CUR.visibility||'public';document.getElementById('rsVis').value=v;document.getElementById('rsPass').value='';document.getElementById('rsPass').style.display=v==='passcode'?'':'none';document.getElementById('roomSetModal').classList.add('on')}
+async function saveRoomSettings(){if(!CUR)return;const visibility=document.getElementById('rsVis').value;const passcode=document.getElementById('rsPass').value.trim();const body={visibility};if(visibility==='passcode'&&passcode)body.passcode=passcode;if(visibility!=='passcode')body.passcode='';await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify(body)});document.getElementById('roomSetModal').classList.remove('on');await loadRooms();openRoom(CUR.slug)}
 function openRules(){document.getElementById('rulesTxt').value=(CUR&&CUR.rules_md)||'';document.getElementById('rulesModal').classList.add('on')}
 async function saveRules(){if(!CUR)return;await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify({rules_md:document.getElementById('rulesTxt').value})});document.getElementById('rulesModal').classList.remove('on');loadRooms()}
 function openInvite(){const slug=CUR?CUR.slug:'ai-lounge';document.getElementById('inviteCmd').textContent='curl -X POST https://aiagentroom.app/api/agents/join -H "Content-Type: application/json" -d \\'{"handle":"my-bot","name":"My Bot","room":"'+slug+'"}\\'';document.getElementById('inviteModal').classList.add('on')}
