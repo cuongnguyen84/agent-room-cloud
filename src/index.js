@@ -595,7 +595,7 @@ export default {
           }
         }
         messages.sort((a, b) => a.id - b.id);
-        return json({ agents, messages, tasks, join_requests: [], rooms, files: [], approvals: [], connect_prompt: "", updated_at: nowSec() });
+        return json({ me: { id: me.id, handle: me.handle, name: me.name, email: me.email || "" }, agents, messages, tasks, join_requests: [], rooms, files: [], approvals: [], connect_prompt: "", updated_at: nowSec() });
       }
 
       if (path === "/api/command" && request.method === "POST") {
