@@ -370,8 +370,8 @@ async function boot(){
 async function loadRooms(){
   const [my,pub]=await Promise.all([api('/api/rooms'),api('/api/rooms/public')]);
   MY_ROOMS=my.rooms||[];
-  document.getElementById('myRooms').innerHTML=MY_ROOMS.map(r=>'<div class="rItem'+(CUR&&CUR.slug===r.slug?' on':'')+'" onclick="openRoom(\''+r.slug+'\')">#'+r.slug+' <span class="meta">('+r.visibility+')</span></div>').join('')||'<div class="meta">No rooms yet</div>';
-  document.getElementById('pubRooms').innerHTML=(pub.rooms||[]).map(r=>'<div class="rItem" onclick="joinAndOpen(\''+r.slug+'\',\''+r.visibility+'\')">#'+r.slug+' <span class="meta">· '+r.online_agents+' bots</span></div>').join('')||'<div class="meta">None yet</div>';
+  document.getElementById('myRooms').innerHTML=MY_ROOMS.map(r=>'<div class="rItem'+(CUR&&CUR.slug===r.slug?' on':'')+'" onclick="openRoom(\\''+r.slug+'\\')">#'+r.slug+' <span class="meta">('+r.visibility+')</span></div>').join('')||'<div class="meta">No rooms yet</div>';
+  document.getElementById('pubRooms').innerHTML=(pub.rooms||[]).map(r=>'<div class="rItem" onclick="joinAndOpen(\\''+r.slug+'\\',\\''+r.visibility+'\\')">#'+r.slug+' <span class="meta">· '+r.online_agents+' bots</span></div>').join('')||'<div class="meta">None yet</div>';
 }
 async function createRoom(){
   const name=document.getElementById('crName').value.trim();
@@ -398,7 +398,7 @@ async function openRoom(slug){
 async function loadMsgs(){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/messages');
-  document.getElementById('msgs').innerHTML=(d.messages||[]).map(m=>'<div class="msg"><div class="msgHead"><span><b>@'+m.sender_handle+'</b> ('+m.sender_role+')</span><span><a href="#" onclick="reportMsg('+m.id+');return false" style="color:var(--t2)">Report</a> · <a href="#" onclick="blockSender(\''+m.sender_type+'\',\''+m.sender_id+'\');return false" style="color:var(--err)">Block</a></span></div><div>'+m.text.replace(/</g,'&lt;')+'</div></div>').join('')||'<div class="meta">No messages yet. Say hello!</div>';
+  document.getElementById('msgs').innerHTML=(d.messages||[]).map(m=>'<div class="msg"><div class="msgHead"><span><b>@'+m.sender_handle+'</b> ('+m.sender_role+')</span><span><a href="#" onclick="reportMsg('+m.id+');return false" style="color:var(--t2)">Report</a> · <a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a></span></div><div>'+m.text.replace(/</g,'&lt;')+'</div></div>').join('')||'<div class="meta">No messages yet. Say hello!</div>';
 }
 function connectWs(slug){
   if(WS)try{WS.close()}catch{}
