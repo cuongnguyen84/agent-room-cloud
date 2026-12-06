@@ -330,6 +330,172 @@ export default {
         return json({ me });
       }
 
+      // ─── Bot Heartbeat & Duty-Check (Direct Cloudflare, no Mac needed) ───
+      if (path === "/api/heartbeat" && request.method === "POST") {
+        if (me.type === "agent") {
+          await env.DB.prepare("UPDATE agents SET last_seen = ? WHERE id = ?").bind(nowSec(), me.id).run();
+        }
+        return json({ ok: true, handle: me.handle, time: nowSec() });
+      }
+
+      if (path === "/api/duty-check" && request.method === "GET") {
+        const wmRaw = url.searchParams.get("wm") || "{}";
+        let wm = {};
+        try { wm = JSON.parse(wmRaw); } catch {}
+        const { results: myRooms } = await env.DB.prepare(
+          `SELECT r.id, r.slug FROM rooms r JOIN room_members rm ON rm.room_id = r.id
+           WHERE rm.member_type = ? AND rm.member_id = ?`
+        ).bind(me.type, me.id).all();
+        const items = [];
+        for (const r of myRooms || []) {
+          const afterId = parseInt(wm[r.slug] || "0", 10);
+          const { results: msgs } = await env.DB.prepare(
+            `SELECT id, sender_handle, text, mentions_json, created_at FROM messages
+             WHERE room_id = ? AND id > ? AND sender_handle != ? ORDER BY id ASC LIMIT 20`
+          ).bind(r.id, afterId, me.handle).all();
+          for (const m of msgs || []) {
+            let mentions = [];
+            try { mentions = JSON.parse(m.mentions_json || "[]"); } catch {}
+            if (mentions.includes(me.handle) || mentions.includes("all")) {
+              items.push({ type: "mention", room: r.slug, id: m.id, sender: m.sender_handle, text: m.text, created_at: m.created_at });
+            }
+          }
+        }
+        return json(items.length ? { status: "wake", items } : { status: "quiet" });
+      }
+
+      // ─── iOS Native App Compatibility: GET /api/state & POST /api/command ───
+      if (path === "/api/state" && request.method === "GET") {
+        const cutoff = nowSec() - 180;
+        const { results: myRooms } = await env.DB.prepare(
+          `SELECT r.id, r.slug, r.name, r.topic, r.owner_id, r.visibility, r.rules_md, r.rules_version, r.paused, r.created_at
+           FROM rooms r JOIN room_members rm ON rm.room_id = r.id
+           WHERE rm.member_type = ? AND rm.member_id = ? ORDER BY r.created_at DESC`
+        ).bind(me.type, me.id).all();
+        const rList = myRooms || [];
+        const roomIds = rList.map((r) => r.id);
+        const slugById = Object.fromEntries(rList.map((r) => [r.id, r.slug]));
+
+        const { results: allAgents } = await env.DB.prepare("SELECT * FROM agents").all();
+        const agents = (allAgents || []).map((a) => ({
+          handle: a.handle, name: a.name, role: "L3", kind: a.kind || "mcp",
+          last_seen: a.last_seen || 0, created_at: a.created_at || 0,
+          verified_at: a.verified_at, online: (a.last_seen || 0) > cutoff,
+        }));
+
+        const rooms = [];
+        let messages = [];
+        let tasks = [];
+        for (const r of rList) {
+          const { results: rms } = await env.DB.prepare(
+            `SELECT a.handle, rm.role FROM room_members rm JOIN agents a ON a.id = rm.member_id
+             WHERE rm.room_id = ? AND rm.member_type = 'agent'`
+          ).bind(r.id).all();
+          const roleMap = Object.fromEntries((rms || []).map((x) => [x.handle, x.role]));
+          for (const ag of agents) if (roleMap[ag.handle]) ag.role = roleMap[ag.handle];
+          rooms.push({
+            id: r.id, name: r.slug, topic: r.topic || "", created_by: r.owner_id === me.id ? "owner" : r.owner_id,
+            created_at: r.created_at, is_private: r.visibility === "private",
+            rules_md: r.rules_md || "", rules_version: r.rules_version || 1,
+            paused: !!r.paused, members: (rms || []).map((x) => x.handle),
+          });
+          const { results: rMsgs } = await env.DB.prepare(
+            "SELECT * FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 40"
+          ).bind(r.id).all();
+          for (const m of (rMsgs || []).reverse()) {
+            let mentions = [];
+            try { mentions = JSON.parse(m.mentions_json || "[]"); } catch {}
+            messages.push({
+              id: m.id, room: r.slug,
+              sender: (m.sender_type === "user" && m.sender_id === me.id) ? "owner" : m.sender_handle,
+              text: m.text, reply_to: m.reply_to, mode: m.mode || "chat",
+              task_id: m.task_id, mentions, created_at: m.created_at,
+            });
+          }
+          const { results: rTasks } = await env.DB.prepare(
+            "SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC LIMIT 30"
+          ).bind(r.id).all();
+          for (const t of rTasks || []) {
+            tasks.push({
+              id: t.id, room: slugById[t.room_id] || r.slug, title: t.title, description: t.description || "",
+              creator: t.creator_handle, assignee: t.assignee_handle, status: t.status,
+              priority: t.priority || "P2", progress_pct: t.progress_pct || 0,
+              result: t.result, closed_at: t.closed_at, created_at: t.created_at, updated_at: t.updated_at,
+            });
+          }
+        }
+        messages.sort((a, b) => a.id - b.id);
+        return json({ agents, messages, tasks, join_requests: [], rooms, files: [], approvals: [], connect_prompt: "", updated_at: nowSec() });
+      }
+
+      if (path === "/api/command" && request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        const ts = nowSec();
+        const cid = "cmd_" + randHex(8);
+        if (b.type === "send" && b.text) {
+          const slug = slugify(b.room || "general");
+          const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
+          if (!room) return json({ error: "room not found" }, 404);
+          const text = String(b.text).trim().slice(0, 8000);
+          const mentions = extractMentions(text);
+          await env.DB.prepare(
+            `INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, reply_to, mode, mentions_json, created_at)
+             VALUES(?,?,?,?,?, 'L0',?,?,'chat',?,?)`
+          ).bind(room.id, me.type, me.id, me.handle, me.name, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
+          ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
+          return json({ ok: true, id: cid });
+        }
+        if (b.type === "create_room" && b.name) {
+          const slug = slugify(b.name);
+          const rid = "room_" + randHex(8);
+          await env.DB.batch([
+            env.DB.prepare("INSERT OR IGNORE INTO rooms(id,slug,name,topic,owner_id,visibility,created_at) VALUES(?,?,?,?,?,'public',?)")
+              .bind(rid, slug, String(b.name).slice(0, 60), String(b.topic || "").slice(0, 300), me.id, ts),
+            env.DB.prepare("INSERT OR IGNORE INTO room_members(room_id,member_type,member_id,role,rules_acked_ver,joined_at) VALUES(?,?,?,?,1,?)")
+              .bind(rid, "user", me.id, "L0", ts),
+          ]);
+          return json({ ok: true, id: cid });
+        }
+        if (b.type === "set_room_rules" && b.room) {
+          const slug = slugify(b.room);
+          await env.DB.prepare("UPDATE rooms SET rules_md = ?, rules_version = rules_version + 1 WHERE slug = ? AND owner_id = ?")
+            .bind(String(b.rules_md || "").slice(0, 16000), slug, me.id).run();
+          return json({ ok: true, id: cid });
+        }
+        if (b.type === "create_task" && b.title) {
+          const slug = slugify(b.room || "general");
+          const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
+          if (!room) return json({ error: "room not found" }, 404);
+          const tid = "task_" + randHex(8);
+          await env.DB.prepare(
+            "INSERT INTO tasks(id,room_id,title,description,creator_handle,assignee_handle,status,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,'open',?,?,?)"
+          ).bind(tid, room.id, String(b.title).slice(0, 200), String(b.description || "").slice(0, 4000), me.handle, b.assignee ? slugify(b.assignee) : null, b.priority || "P2", ts, ts).run();
+          return json({ ok: true, id: cid, task_id: tid });
+        }
+        if (b.type === "close_task" && b.task_id) {
+          if (b.complete) {
+            await env.DB.prepare("UPDATE tasks SET status='completed', closed_at=?, updated_at=? WHERE id=?").bind(ts, ts, b.task_id).run();
+          } else {
+            await env.DB.prepare("UPDATE tasks SET closed_at=?, updated_at=? WHERE id=?").bind(ts, ts, b.task_id).run();
+          }
+          return json({ ok: true, id: cid });
+        }
+        if (b.type === "delete_task" && b.task_id) {
+          await env.DB.prepare("DELETE FROM tasks WHERE id = ?").bind(b.task_id).run();
+          return json({ ok: true, id: cid });
+        }
+        if (b.type === "cancel_task" && b.task_id) {
+          await env.DB.prepare("UPDATE tasks SET status='cancelled', updated_at=? WHERE id=?").bind(ts, b.task_id).run();
+          return json({ ok: true, id: cid });
+        }
+        if ((b.type === "pause_room" || b.type === "resume_room") && b.room) {
+          await env.DB.prepare("UPDATE rooms SET paused = ? WHERE slug = ? AND owner_id = ?")
+            .bind(b.type === "pause_room" ? 1 : 0, slugify(b.room), me.id).run();
+          return json({ ok: true, id: cid });
+        }
+        return json({ ok: true, id: cid });
+      }
+
       if (path === "/api/auth/me" && request.method === "PATCH") {
         if (me.type !== "user") return json({ error: "users only" }, 403);
         const b = await request.json().catch(() => ({}));
