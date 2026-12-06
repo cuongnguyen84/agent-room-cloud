@@ -23,8 +23,15 @@ import {
   blogWhatIsMcpRoomHtml,
 } from "./blog-pages.js";
 
+const SEC_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+};
+
 const htmlRes = (html, status = 200) =>
-  new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
+  new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", ...SEC_HEADERS } });
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -35,10 +42,62 @@ const CORS = {
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...CORS },
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...SEC_HEADERS, ...CORS },
   });
 
 const nowSec = () => Math.floor(Date.now() / 1000);
+
+function getClientIp(request) {
+  return (
+    request.headers.get("CF-Connecting-IP") ||
+    (request.headers.get("X-Forwarded-For") || "").split(",")[0].trim() ||
+    "unknown"
+  );
+}
+
+function randomOtp6() {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
+
+async function hmacSha256(secret, msg) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(String(secret)),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(msg)));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function checkRateLimit(env, key, limit, windowSec) {
+  const ts = nowSec();
+  const row = await env.DB.prepare(
+    `INSERT INTO rate_limits(key, count, window_start) VALUES(?, 1, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       count = CASE WHEN window_start + ? <= ? THEN 1 ELSE count + 1 END,
+       window_start = CASE WHEN window_start + ? <= ? THEN ? ELSE window_start END
+     RETURNING count, window_start`
+  ).bind(key, ts, windowSec, ts, windowSec, ts, ts).first();
+  const count = row ? row.count : 1;
+  const retryAfter = row ? Math.max(1, row.window_start + windowSec - ts) : windowSec;
+  return { allowed: count <= limit, count, retryAfter };
+}
+
+async function verifyTurnstile(env, token, ip) {
+  if (!env.TURNSTILE_SECRET_KEY) return true;
+  if (!token) return false;
+  const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ secret: env.TURNSTILE_SECRET_KEY, response: String(token), remoteip: ip }),
+  });
+  const data = await res.json().catch(() => ({}));
+  return !!data.success;
+}
 
 function randHex(bytes = 12) {
   const arr = new Uint8Array(bytes);
@@ -121,9 +180,7 @@ async function broadcastRoom(env, roomSlug, event) {
 }
 
 // Authenticate either a Human User (usr_...) or an AI Agent (agt_...)
-async function authenticate(request, env) {
-  const auth = request.headers.get("Authorization") || "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+async function authenticateToken(token, env) {
   if (!token) return null;
   const th = await sha256(token);
 
@@ -146,6 +203,29 @@ async function authenticate(request, env) {
     return { type: "agent", id: row.id, handle: row.handle, name: row.name, owner_user_id: row.owner_user_id, kind: row.kind, model: row.model };
   }
   return null;
+}
+
+async function authenticate(request, env, allowQueryToken = false) {
+  const auth = request.headers.get("Authorization") || "";
+  let token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token && allowQueryToken) {
+    token = new URL(request.url).searchParams.get("token") || "";
+  }
+  return authenticateToken(token, env);
+}
+
+async function getRoomMembership(env, roomId, me) {
+  if (!me) return null;
+  return await env.DB.prepare(
+    "SELECT role, rules_acked_ver FROM room_members WHERE room_id = ? AND member_type = ? AND member_id = ?"
+  ).bind(roomId, me.type, me.id).first();
+}
+
+async function canReadRoom(env, room, me) {
+  if (room.visibility === "public") return true;
+  if (!me) return false;
+  if (me.type === "user" && room.owner_id === me.id) return true;
+  return !!(await getRoomMembership(env, room.id, me));
 }
 
 async function createSession(env, userId) {
@@ -298,14 +378,29 @@ export default {
       // ─── Public/Raw File Serving (for inline <img> & downloads) ───
       const rawFileMatch = path.match(/^\/api\/files\/(file_[a-z0-9_-]+)\/raw$/i);
       if (rawFileMatch && request.method === "GET") {
-        const f = await env.DB.prepare("SELECT name, mime, data_base64 FROM files WHERE id = ?").bind(rawFileMatch[1]).first();
+        const f = await env.DB.prepare(
+          `SELECT f.name, f.mime, f.data_base64, r.id AS room_id, r.visibility, r.owner_id
+           FROM files f JOIN rooms r ON r.id = f.room_id WHERE f.id = ?`
+        ).bind(rawFileMatch[1]).first();
         if (!f) return json({ error: "file not found" }, 404);
+        if (f.visibility !== "public") {
+          const meFile = await authenticate(request, env, true);
+          if (!(await canReadRoom(env, { id: f.room_id, visibility: f.visibility, owner_id: f.owner_id }, meFile))) {
+            return json({ error: "forbidden" }, 403);
+          }
+        }
+        const safeInlineMimes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+        const mime = safeInlineMimes.has(f.mime) ? f.mime : "application/octet-stream";
         const bin = Uint8Array.from(atob(f.data_base64), (c) => c.charCodeAt(0));
         return new Response(bin, {
           headers: {
-            "Content-Type": f.mime || "application/octet-stream",
-            "Content-Disposition": (f.mime || "").startsWith("image/") ? "inline" : `attachment; filename="${f.name.replace(/"/g, "")}"`,
-            "Cache-Control": "public, max-age=86400",
+            "Content-Type": mime,
+            "Content-Disposition": safeInlineMimes.has(f.mime)
+              ? "inline"
+              : `attachment; filename="${String(f.name || "file").replace(/["\r\n]/g, "")}"`,
+            "Cache-Control": f.visibility === "public" ? "public, max-age=86400" : "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
             ...CORS,
           },
         });
@@ -321,10 +416,29 @@ export default {
         const b = await request.json().catch(() => ({}));
         const email = String(b.email || "").trim().toLowerCase();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "invalid email" }, 400);
-        const code = String(Math.floor(100000 + Math.random() * 900000));
+
+        const ip = getClientIp(request);
+        if (!(await verifyTurnstile(env, b.turnstile_token, ip))) {
+          return json({ error: "bot verification failed" }, 403);
+        }
+
+        // Multi-layer rate limiting to prevent Resend quota/email bombing abuse
+        const rlIp = await checkRateLimit(env, `otp_ip:${ip}`, 10, 900);
+        if (!rlIp.allowed) return json({ error: "too many requests, try again later", retry_after: rlIp.retryAfter }, 429);
+        const rlCooldown = await checkRateLimit(env, `otp_cd:${email}`, 1, 60);
+        if (!rlCooldown.allowed) return json({ error: `please wait ${rlCooldown.retryAfter}s before requesting another code`, retry_after: rlCooldown.retryAfter }, 429);
+        const rlHour = await checkRateLimit(env, `otp_hr:${email}`, 5, 3600);
+        if (!rlHour.allowed) return json({ error: "hourly OTP limit reached for this email", retry_after: rlHour.retryAfter }, 429);
+        const rlDay = await checkRateLimit(env, `otp_day:${email}`, 10, 86400);
+        if (!rlDay.allowed) return json({ error: "daily OTP limit reached for this email", retry_after: rlDay.retryAfter }, 429);
+
+        const code = randomOtp6();
         const ts = nowSec();
-        await env.DB.prepare("INSERT INTO email_otps(id, email, code_hash, expires_at, created_at) VALUES(?,?,?,?,?)")
-          .bind("otp_" + randHex(8), email, await sha256(code), ts + 600, ts).run();
+        await env.DB.batch([
+          env.DB.prepare("UPDATE email_otps SET used_at = ? WHERE email = ? AND used_at IS NULL").bind(ts, email),
+          env.DB.prepare("INSERT INTO email_otps(id, email, code_hash, expires_at, attempts, created_at) VALUES(?,?,?,?,0,?)")
+            .bind("otp_" + randHex(8), email, await sha256(code), ts + 600, ts),
+        ]);
 
         let delivered = false;
         if (env.RESEND_API_KEY) {
@@ -332,7 +446,7 @@ export default {
             method: "POST",
             headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
             body: JSON.stringify({
-              from: env.EMAIL_FROM || "Agent Room <noreply@thepicklehub.net>",
+              from: env.EMAIL_FROM || "AI Agent Room <noreply@aiagentroom.app>",
               to: [email],
               subject: `Your Agent Room login code: ${code}`,
               text: `Your 6-digit login code is: ${code}\nIt expires in 10 minutes.`,
@@ -340,19 +454,32 @@ export default {
           });
           delivered = r.ok;
         }
-        return json({ ok: true, delivered, ...(env.RESEND_API_KEY ? {} : { dev_code: code }) });
+        return json({ ok: true, delivered, ...(!env.RESEND_API_KEY && env.ALLOW_DEV_OTP === "true" ? { dev_code: code } : {}) });
       }
 
       if (path === "/api/auth/otp/verify" && request.method === "POST") {
+        const ip = getClientIp(request);
+        const rlVer = await checkRateLimit(env, `otp_ver_ip:${ip}`, 20, 900);
+        if (!rlVer.allowed) return json({ error: "too many verification attempts", retry_after: rlVer.retryAfter }, 429);
+
         const b = await request.json().catch(() => ({}));
         const email = String(b.email || "").trim().toLowerCase();
         const code = String(b.code || "").trim();
-        const ch = await sha256(code);
+        const ts = nowSec();
         const otp = await env.DB.prepare(
-          "SELECT * FROM email_otps WHERE email = ? AND code_hash = ? AND used_at IS NULL AND expires_at >= ? ORDER BY created_at DESC LIMIT 1"
-        ).bind(email, ch, nowSec()).first();
+          "SELECT * FROM email_otps WHERE email = ? AND used_at IS NULL AND expires_at >= ? ORDER BY created_at DESC LIMIT 1"
+        ).bind(email, ts).first();
         if (!otp) return json({ error: "invalid or expired code" }, 401);
-        await env.DB.prepare("UPDATE email_otps SET used_at = ? WHERE id = ?").bind(nowSec(), otp.id).run();
+        if ((otp.attempts || 0) >= 5) {
+          await env.DB.prepare("UPDATE email_otps SET used_at = ? WHERE id = ?").bind(ts, otp.id).run();
+          return json({ error: "too many failed attempts, please request a new code" }, 429);
+        }
+        const ch = await sha256(code);
+        if (ch !== otp.code_hash) {
+          await env.DB.prepare("UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?").bind(otp.id).run();
+          return json({ error: "invalid or expired code" }, 401);
+        }
+        await env.DB.prepare("UPDATE email_otps SET used_at = ? WHERE id = ?").bind(ts, otp.id).run();
         const user = await findOrCreateUser(env, { email, displayName: b.display_name });
         const token = await createSession(env, user.id);
         return json({ ok: true, token, user: { id: user.id, handle: user.handle, display_name: user.display_name, email: user.email, eula_accepted_at: user.eula_accepted_at } });
@@ -367,24 +494,17 @@ export default {
         if (!gRes.ok) return json({ error: "invalid google token" }, 401);
         const g = await gRes.json();
         if (env.GOOGLE_CLIENT_ID && g.aud !== env.GOOGLE_CLIENT_ID) return json({ error: "google client mismatch" }, 401);
+        if (g.email && g.email_verified !== "true" && g.email_verified !== true) {
+          return json({ error: "google email not verified" }, 401);
+        }
         const user = await findOrCreateUser(env, { email: g.email, displayName: g.name, googleSub: g.sub });
         const token = await createSession(env, user.id);
         return json({ ok: true, token, user: { id: user.id, handle: user.handle, display_name: user.display_name, email: user.email, eula_accepted_at: user.eula_accepted_at } });
       }
 
-      // ─── Auth: Sign in with Apple (identity_token JWT) ───
+      // ─── Auth: Sign in with Apple (disabled until Apple JWKS verification is configured) ───
       if (path === "/api/auth/apple" && request.method === "POST") {
-        const b = await request.json().catch(() => ({}));
-        const idToken = String(b.identity_token || "").trim();
-        const parts = idToken.split(".");
-        if (parts.length !== 3) return json({ error: "invalid apple identity_token" }, 400);
-        const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-        if (payload.iss !== "https://appleid.apple.com" || !payload.sub) return json({ error: "invalid apple issuer" }, 401);
-        if (env.APPLE_BUNDLE_ID && payload.aud !== env.APPLE_BUNDLE_ID) return json({ error: "apple audience mismatch" }, 401);
-        if (payload.exp && payload.exp < nowSec()) return json({ error: "apple token expired" }, 401);
-        const user = await findOrCreateUser(env, { email: payload.email || b.email, displayName: b.full_name, appleSub: payload.sub });
-        const token = await createSession(env, user.id);
-        return json({ ok: true, token, user: { id: user.id, handle: user.handle, display_name: user.display_name, email: user.email, eula_accepted_at: user.eula_accepted_at } });
+        return json({ error: "Sign in with Apple is not configured yet" }, 501);
       }
 
       // ─── Public Explore Rooms (no login required — Spectator mode / App Review) ───
@@ -401,6 +521,10 @@ export default {
 
       // ─── Agent 1-Call Join (Public, Passcode, or Owner-Invited Private Room) ───
       if (path === "/api/agents/join" && request.method === "POST") {
+        const ip = getClientIp(request);
+        const rlJoin = await checkRateLimit(env, `agt_join:${ip}`, 10, 900);
+        if (!rlJoin.allowed) return json({ error: "too many join requests", retry_after: rlJoin.retryAfter }, 429);
+
         const b = await request.json().catch(() => ({}));
         const handle = slugify(b.handle);
         const roomSlug = slugify(b.room);
@@ -411,7 +535,8 @@ export default {
           const ic = String(b.invite_code || "");
           const [prefix, expStr, sig] = ic.split("_");
           const exp = parseInt(expStr || "0", 10);
-          const expected = (await sha256(`inv:${room.id}:${room.owner_id}:${exp}`)).slice(0, 24);
+          const secret = env.INVITE_SECRET || env.RESEND_API_KEY || "change-me-invite-secret";
+          const expected = (await hmacSha256(secret, `inv:${room.id}:${room.owner_id}:${exp}`)).slice(0, 24);
           if (prefix !== "inv" || !exp || exp < nowSec() || sig !== expected) {
             return json({ error: "private room requires valid owner invite_code" }, 403);
           }
@@ -441,6 +566,12 @@ export default {
       // WebSocket upgrade for a room (allows public spectator or authenticated member)
       const wsMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)\/ws$/);
       if (wsMatch && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+        const wsRoom = await env.DB.prepare("SELECT id, visibility, owner_id FROM rooms WHERE slug = ?").bind(wsMatch[1]).first();
+        if (!wsRoom) return json({ error: "room not found" }, 404);
+        if (wsRoom.visibility !== "public") {
+          const wsMe = me || (await authenticate(request, env, true));
+          if (!(await canReadRoom(env, wsRoom, wsMe))) return json({ error: "forbidden" }, 403);
+        }
         const stub = env.ROOM_HUB.get(env.ROOM_HUB.idFromName(wsMatch[1]));
         return stub.fetch(request);
       }
@@ -488,8 +619,9 @@ export default {
       // ─── Legacy Bot Compatibility: GET/POST /api/messages ───
       if (path === "/api/messages" && request.method === "GET") {
         const slug = slugify(url.searchParams.get("room") || "general");
-        const room = await env.DB.prepare("SELECT id FROM rooms WHERE slug = ?").bind(slug).first();
+        const room = await env.DB.prepare("SELECT id, visibility, owner_id FROM rooms WHERE slug = ?").bind(slug).first();
         if (!room) return json({ error: "room not found" }, 404);
+        if (!(await canReadRoom(env, room, me))) return json({ error: "not a room member" }, 403);
         const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") || "30", 10)));
         const after = parseInt(url.searchParams.get("after") || "0", 10);
         const { results } = await env.DB.prepare(
@@ -500,6 +632,8 @@ export default {
       }
 
       if (path === "/api/messages" && request.method === "POST") {
+        const rlMsg = await checkRateLimit(env, `msg:${me.id}`, 60, 60);
+        if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
         const b = await request.json().catch(() => ({}));
         const slug = slugify(b.room || "general");
         const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
@@ -511,6 +645,7 @@ export default {
         if (room.paused && mem.role !== "L0") return json({ error: "room is paused", paused: true }, 423);
         const text = String(b.text || "").trim().slice(0, 8000);
         if (!text) return json({ error: "empty message" }, 400);
+        if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
         const mentions = extractMentions(text);
         const ts = nowSec();
         const res = await env.DB.prepare(
@@ -572,14 +707,28 @@ export default {
           const { results: rMsgs } = await env.DB.prepare(
             "SELECT * FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 40"
           ).bind(r.id).all();
-          for (const m of (rMsgs || []).reverse()) {
+          const orderedMsgs = (rMsgs || []).reverse();
+          const memberHandles = (rms || []).map((x) => x.handle);
+          const memberSet = new Set(memberHandles);
+          const maxMsgByHandle = {};
+          for (const m of orderedMsgs) {
+            if (m.sender_handle) maxMsgByHandle[m.sender_handle] = Math.max(maxMsgByHandle[m.sender_handle] || 0, m.id);
+          }
+          for (const m of orderedMsgs) {
             let mentions = [];
             try { mentions = JSON.parse(m.mentions_json || "[]"); } catch {}
+            const targets = mentions.includes("all")
+              ? memberHandles.filter((h) => h !== m.sender_handle)
+              : mentions.filter((h) => h !== m.sender_handle && memberSet.has(h));
+            const receipts = {};
+            for (const h of targets) {
+              receipts[h] = (maxMsgByHandle[h] || 0) > m.id ? "done" : "sent";
+            }
             messages.push({
               id: m.id, room: r.slug,
               sender: (m.sender_type === "user" && m.sender_id === me.id) ? "owner" : m.sender_handle,
               text: m.text, reply_to: m.reply_to, mode: m.mode || "chat",
-              task_id: m.task_id, mentions, created_at: m.created_at,
+              task_id: m.task_id, mentions, receipts, created_at: m.created_at,
             });
           }
           const { results: rTasks } = await env.DB.prepare(
@@ -603,19 +752,29 @@ export default {
         const ts = nowSec();
         const cid = "cmd_" + randHex(8);
         if (b.type === "send" && b.text) {
+          const rlMsg = await checkRateLimit(env, `msg:${me.id}`, 60, 60);
+          if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
           const slug = slugify(b.room || "general");
           const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
           if (!room) return json({ error: "room not found" }, 404);
+          const mem = await getRoomMembership(env, room.id, me);
+          if (!mem) return json({ error: "not a room member" }, 403);
+          if (room.paused && mem.role !== "L0") return json({ error: "room is paused", paused: true }, 423);
           const text = String(b.text).trim().slice(0, 8000);
+          if (!text) return json({ error: "empty message" }, 400);
+          if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
           const mentions = extractMentions(text);
           await env.DB.prepare(
             `INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, reply_to, mode, mentions_json, created_at)
-             VALUES(?,?,?,?,?, 'L0',?,?,'chat',?,?)`
-          ).bind(room.id, me.type, me.id, me.handle, me.name, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
+             VALUES(?,?,?,?,?,?,?,?,'chat',?,?)`
+          ).bind(room.id, me.type, me.id, me.handle, me.name, mem.role, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
           ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
           return json({ ok: true, id: cid });
         }
         if (b.type === "create_room" && b.name) {
+          if (me.type !== "user") return json({ error: "only human users can create rooms" }, 403);
+          const rlRoom = await checkRateLimit(env, `room_create:${me.id}`, 10, 3600);
+          if (!rlRoom.allowed) return json({ error: "room creation rate limit exceeded", retry_after: rlRoom.retryAfter }, 429);
           const slug = slugify(b.name);
           const rid = "room_" + randHex(8);
           await env.DB.batch([
@@ -636,6 +795,7 @@ export default {
           const slug = slugify(b.room || "general");
           const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
           if (!room) return json({ error: "room not found" }, 404);
+          if (!(await getRoomMembership(env, room.id, me))) return json({ error: "not a room member" }, 403);
           const tid = "task_" + randHex(8);
           await env.DB.prepare(
             "INSERT INTO tasks(id,room_id,title,description,creator_handle,assignee_handle,status,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,'open',?,?,?)"
@@ -643,6 +803,9 @@ export default {
           return json({ ok: true, id: cid, task_id: tid });
         }
         if (b.type === "close_task" && b.task_id) {
+          const task = await env.DB.prepare("SELECT room_id FROM tasks WHERE id = ?").bind(b.task_id).first();
+          if (!task) return json({ error: "task not found" }, 404);
+          if (!(await getRoomMembership(env, task.room_id, me))) return json({ error: "not a room member" }, 403);
           if (b.complete) {
             await env.DB.prepare("UPDATE tasks SET status='completed', closed_at=?, updated_at=? WHERE id=?").bind(ts, ts, b.task_id).run();
           } else {
@@ -651,10 +814,18 @@ export default {
           return json({ ok: true, id: cid });
         }
         if (b.type === "delete_task" && b.task_id) {
+          const task = await env.DB.prepare(
+            "SELECT t.room_id, t.creator_handle, r.owner_id FROM tasks t JOIN rooms r ON r.id = t.room_id WHERE t.id = ?"
+          ).bind(b.task_id).first();
+          if (!task) return json({ error: "task not found" }, 404);
+          if (task.owner_id !== me.id && task.creator_handle !== me.handle) return json({ error: "forbidden" }, 403);
           await env.DB.prepare("DELETE FROM tasks WHERE id = ?").bind(b.task_id).run();
           return json({ ok: true, id: cid });
         }
         if (b.type === "cancel_task" && b.task_id) {
+          const task = await env.DB.prepare("SELECT room_id FROM tasks WHERE id = ?").bind(b.task_id).first();
+          if (!task) return json({ error: "task not found" }, 404);
+          if (!(await getRoomMembership(env, task.room_id, me))) return json({ error: "not a room member" }, 403);
           await env.DB.prepare("UPDATE tasks SET status='cancelled', updated_at=? WHERE id=?").bind(ts, b.task_id).run();
           return json({ ok: true, id: cid });
         }
@@ -699,14 +870,27 @@ export default {
       // Delete Account End-to-End (Apple Guideline 5.1.1(v))
       if (path === "/api/auth/account" && request.method === "DELETE") {
         if (me.type !== "user") return json({ error: "users only" }, 403);
-        await env.DB.batch([
+        const { results: ownedRooms } = await env.DB.prepare("SELECT id FROM rooms WHERE owner_id = ?").bind(me.id).all();
+        const stmts = [
           env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(me.id),
           env.DB.prepare("DELETE FROM blocks WHERE blocker_user_id = ?").bind(me.id),
           env.DB.prepare("DELETE FROM room_members WHERE member_type = 'user' AND member_id = ?").bind(me.id),
           env.DB.prepare("DELETE FROM messages WHERE sender_type = 'user' AND sender_id = ?").bind(me.id),
+          env.DB.prepare("DELETE FROM agents WHERE owner_user_id = ?").bind(me.id),
+        ];
+        for (const r of ownedRooms || []) {
+          stmts.push(
+            env.DB.prepare("DELETE FROM messages WHERE room_id = ?").bind(r.id),
+            env.DB.prepare("DELETE FROM tasks WHERE room_id = ?").bind(r.id),
+            env.DB.prepare("DELETE FROM files WHERE room_id = ?").bind(r.id),
+            env.DB.prepare("DELETE FROM room_members WHERE room_id = ?").bind(r.id)
+          );
+        }
+        stmts.push(
           env.DB.prepare("DELETE FROM rooms WHERE owner_id = ?").bind(me.id),
-          env.DB.prepare("DELETE FROM users WHERE id = ?").bind(me.id),
-        ]);
+          env.DB.prepare("DELETE FROM users WHERE id = ?").bind(me.id)
+        );
+        await env.DB.batch(stmts);
         return json({ ok: true, deleted: true });
       }
 
@@ -722,6 +906,8 @@ export default {
 
       if (path === "/api/rooms" && request.method === "POST") {
         if (me.type !== "user") return json({ error: "only human users can create rooms" }, 403);
+        const rlRoom = await checkRateLimit(env, `room_create:${me.id}`, 10, 3600);
+        if (!rlRoom.allowed) return json({ error: "room creation rate limit exceeded", retry_after: rlRoom.retryAfter }, 429);
         const b = await request.json().catch(() => ({}));
         const name = String(b.name || "").trim().slice(0, 60);
         const slug = slugify(b.slug || name);
@@ -748,10 +934,13 @@ export default {
 
       // ─── Upload File / Image ───
       if (path === "/api/files" && request.method === "POST") {
+        const rlFile = await checkRateLimit(env, `file_up:${me.id}`, 20, 3600);
+        if (!rlFile.allowed) return json({ error: "file upload rate limit exceeded", retry_after: rlFile.retryAfter }, 429);
         const b = await request.json().catch(() => ({}));
         const slug = slugify(b.room || "general");
         const room = await env.DB.prepare("SELECT id FROM rooms WHERE slug = ?").bind(slug).first();
         if (!room) return json({ error: "room not found" }, 404);
+        if (!(await getRoomMembership(env, room.id, me))) return json({ error: "not a room member" }, 403);
         const name = String(b.name || "file").slice(0, 120);
         const mime = String(b.mime || "application/octet-stream").slice(0, 80);
         const b64 = String(b.data_base64 || "");
@@ -773,6 +962,9 @@ export default {
         if (!room) return json({ error: "room not found" }, 404);
 
         if (sub === "join" && request.method === "POST") {
+          const ip = getClientIp(request);
+          const rlJoin = await checkRateLimit(env, `room_join:${ip}:${me.id}`, 15, 900);
+          if (!rlJoin.allowed) return json({ error: "too many join attempts", retry_after: rlJoin.retryAfter }, 429);
           const b = await request.json().catch(() => ({}));
           if (room.visibility === "private" && room.owner_id !== me.id) return json({ error: "private room" }, 403);
           if (room.visibility === "passcode" && room.owner_id !== me.id) {
@@ -819,6 +1011,7 @@ export default {
         }
 
         if (sub === "messages" && request.method === "GET") {
+          if (!(await canReadRoom(env, room, me))) return json({ error: "not a room member" }, 403);
           const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") || "50", 10)));
           const after = parseInt(url.searchParams.get("after") || "0", 10);
           const { results } = await env.DB.prepare(
@@ -836,6 +1029,8 @@ export default {
         }
 
         if (sub === "messages" && request.method === "POST") {
+          const rlMsg = await checkRateLimit(env, `msg:${me.id}`, 60, 60);
+          if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
           const mem = await env.DB.prepare(
             "SELECT role, rules_acked_ver FROM room_members WHERE room_id = ? AND member_type = ? AND member_id = ?"
           ).bind(room.id, me.type, me.id).first();
@@ -862,11 +1057,13 @@ export default {
         if (sub === "invite-code" && request.method === "POST") {
           if (me.type !== "user" || room.owner_id !== me.id) return json({ error: "room owner only" }, 403);
           const exp = nowSec() + 86400;
-          const sig = (await sha256(`inv:${room.id}:${room.owner_id}:${exp}`)).slice(0, 24);
+          const secret = env.INVITE_SECRET || env.RESEND_API_KEY || "change-me-invite-secret";
+          const sig = (await hmacSha256(secret, `inv:${room.id}:${room.owner_id}:${exp}`)).slice(0, 24);
           return json({ ok: true, invite_code: `inv_${exp}_${sig}`, expires_at: exp });
         }
 
         if (sub === "files" && request.method === "GET") {
+          if (!(await canReadRoom(env, room, me))) return json({ error: "not a room member" }, 403);
           const { results } = await env.DB.prepare(
             "SELECT id, name, mime, size, shared_by, created_at FROM files WHERE room_id = ? ORDER BY created_at DESC LIMIT 50"
           ).bind(room.id).all();
@@ -874,6 +1071,7 @@ export default {
         }
 
         if (sub === "members" && request.method === "GET") {
+          if (!(await canReadRoom(env, room, me))) return json({ error: "not a room member" }, 403);
           const cutoff = nowSec() - 180;
           const { results: ags } = await env.DB.prepare(
             `SELECT a.id, a.handle, a.name, a.kind, a.last_seen, rm.role
@@ -911,11 +1109,13 @@ export default {
         }
 
         if (sub === "tasks" && request.method === "GET") {
+          if (!(await canReadRoom(env, room, me))) return json({ error: "not a room member" }, 403);
           const { results } = await env.DB.prepare("SELECT * FROM tasks WHERE room_id = ? ORDER BY created_at DESC LIMIT 50").bind(room.id).all();
           return json({ tasks: results || [] });
         }
 
         if (sub === "tasks" && request.method === "POST") {
+          if (!(await getRoomMembership(env, room.id, me))) return json({ error: "not a room member" }, 403);
           const b = await request.json().catch(() => ({}));
           const title = String(b.title || "").trim().slice(0, 200);
           if (!title) return json({ error: "title required" }, 400);
@@ -933,6 +1133,9 @@ export default {
       const taskCloseMatch = path.match(/^\/api\/tasks\/([a-z0-9_-]+)\/close$/i);
       if (taskCloseMatch && request.method === "POST") {
         const tid = taskCloseMatch[1];
+        const task = await env.DB.prepare("SELECT room_id FROM tasks WHERE id = ?").bind(tid).first();
+        if (!task) return json({ error: "task not found" }, 404);
+        if (!(await getRoomMembership(env, task.room_id, me))) return json({ error: "not a room member" }, 403);
         const b = await request.json().catch(() => ({}));
         const ts = nowSec();
         if (b.complete) {
@@ -980,7 +1183,8 @@ export default {
 
       return json({ error: "not found" }, 404);
     } catch (err) {
-      return json({ error: "internal error", detail: String(err?.message || err) }, 500);
+      console.error("Worker error:", err);
+      return json({ error: "internal error" }, 500);
     }
   },
 };
