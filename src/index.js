@@ -337,7 +337,10 @@ export default {
             handle = nextH;
           }
         }
-        await env.DB.prepare("UPDATE users SET display_name = ?, handle = ? WHERE id = ?").bind(name, handle, me.id).run();
+        await env.DB.batch([
+          env.DB.prepare("UPDATE users SET display_name = ?, handle = ? WHERE id = ?").bind(name, handle, me.id),
+          env.DB.prepare("UPDATE messages SET sender_name = ?, sender_handle = ? WHERE sender_type = 'user' AND sender_id = ?").bind(name, handle, me.id),
+        ]);
         return json({ ok: true, me: { ...me, name, handle } });
       }
 
