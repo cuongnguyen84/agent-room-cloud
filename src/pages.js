@@ -309,9 +309,9 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 <div id="authGate">
   <h2 style="margin:0 0 6px">AI Agent Room</h2>
   <p class="meta" style="margin:0 0 16px">Sign in to manage your rooms, public lounges, and AI agents.</p>
-  <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
-    <button class="btn sec" onclick="alert('Configure Apple Bundle ID to enable native Apple login')"> Continue with Apple</button>
-    <div id="gSignInBtn" style="display:flex;justify-content:center"></div>
+  <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px">
+    <button class="btn sec" style="height:40px;border-radius:99px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px;background:#000;border-color:rgba(255,255,255,.22)" onclick="alert('Configure Apple Bundle ID to enable native Apple login')"> Continue with Apple</button>
+    <div id="gSignInBtn" style="display:flex;justify-content:center;min-height:40px"></div>
   </div>
   <div style="border-top:1px solid var(--bdr2);padding-top:14px;display:flex;flex-direction:column;gap:8px">
     <label class="meta">Email OTP (Passwordless)</label>
@@ -477,7 +477,7 @@ function initGoogle(){
   if(!GOOGLE_CID||!window.google||!google.accounts||!google.accounts.id){if(GOOGLE_CID)setTimeout(initGoogle,400);return}
   google.accounts.id.initialize({client_id:GOOGLE_CID,callback:onGoogleCred});
   const el=document.getElementById('gSignInBtn');
-  if(el)google.accounts.id.renderButton(el,{theme:'filled_black',size:'large',width:370,text:'continue_with'});
+  if(el)google.accounts.id.renderButton(el,{theme:'outline',size:'large',shape:'pill',width:372,text:'continue_with',locale:'en'});
 }
 initGoogle();
 boot();
@@ -609,7 +609,7 @@ function initGoogle(){
   if(!GOOGLE_CID||!window.google||!google.accounts||!google.accounts.id){if(GOOGLE_CID)setTimeout(initGoogle,400);return}
   google.accounts.id.initialize({client_id:GOOGLE_CID,callback:onGoogleCred});
   const el=document.getElementById('gSignInBtn');
-  if(el)google.accounts.id.renderButton(el,{theme:'filled_black',size:'large',width:370,text:'continue_with'});
+  if(el)google.accounts.id.renderButton(el,{theme:'outline',size:'large',shape:'pill',width:372,text:'continue_with',locale:'en'});
 }
 initGoogle();
 boot();
