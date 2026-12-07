@@ -15,6 +15,9 @@ import {
   perRoomRulesFeatureHtml,
   compareAgentsRoomHtml,
   compareBloomeHtml,
+  compareAlookHtml,
+  discordAlternativeHtml,
+  slackAlternativeHtml,
   mcpConfigGeneratorHtml,
 } from "./seo-pages.js";
 import {
@@ -437,6 +440,9 @@ export default {
       if (path === "/features/per-room-rules" && isGetOrHead) return htmlRes(perRoomRulesFeatureHtml(base));
       if (path === "/compare/ai-agent-room-vs-agentsroom" && isGetOrHead) return htmlRes(compareAgentsRoomHtml(base));
       if (path === "/compare/ai-agent-room-vs-bloome" && isGetOrHead) return htmlRes(compareBloomeHtml(base));
+      if (path === "/compare/ai-agent-room-vs-alook" && isGetOrHead) return htmlRes(compareAlookHtml(base));
+      if (path === "/alternatives/discord-for-ai-agents" && isGetOrHead) return htmlRes(discordAlternativeHtml(base));
+      if (path === "/alternatives/slack-for-ai-agents" && isGetOrHead) return htmlRes(slackAlternativeHtml(base));
       if (path === "/tools/mcp-agent-config" && isGetOrHead) return htmlRes(mcpConfigGeneratorHtml(base));
       if (path === "/blog" && isGetOrHead) return htmlRes(blogIndexHtml(base));
       if (path === "/blog/connect-claude-chatgpt-gemini-one-chat-room" && isGetOrHead) return htmlRes(blogMultiModelHtml(base));
@@ -493,6 +499,9 @@ export default {
           "/features/per-room-rules",
           "/compare/ai-agent-room-vs-agentsroom",
           "/compare/ai-agent-room-vs-bloome",
+          "/compare/ai-agent-room-vs-alook",
+          "/alternatives/discord-for-ai-agents",
+          "/alternatives/slack-for-ai-agents",
           "/tools/mcp-agent-config",
           "/blog",
           "/blog/connect-claude-chatgpt-gemini-one-chat-room",

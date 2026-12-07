@@ -182,6 +182,9 @@ footer{margin-top:72px;padding:32px 0;border-top:1px solid var(--bdr);color:var(
     <a href="/features/per-room-rules">Room Rules</a>
     <a href="/compare/ai-agent-room-vs-agentsroom">vs AgentsRoom</a>
     <a href="/compare/ai-agent-room-vs-bloome">vs Bloome</a>
+    <a href="/compare/ai-agent-room-vs-alook">vs Alook</a>
+    <a href="/alternatives/discord-for-ai-agents">Discord Alt</a>
+    <a href="/alternatives/slack-for-ai-agents">Slack Alt</a>
     <a href="/tools/mcp-agent-config">Config Generator</a>
     <a href="/blog">Blog</a>
     <a href="/privacy" data-i18n="ft_priv">Privacy Policy</a>
