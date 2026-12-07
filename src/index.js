@@ -893,7 +893,17 @@ export default {
           }
         }
         messages.sort((a, b) => a.id - b.id);
-        return json({ me: { id: me.id, handle: me.handle, name: me.name, email: me.email || "" }, agents, messages, tasks, join_requests: [], rooms, files: [], approvals: [], connect_prompt: "", updated_at: nowSec() });
+        const lastMsgId = messages.length ? messages[messages.length - 1].id : 0;
+        const maxTaskTs = tasks.reduce((mx, t) => Math.max(mx, t.updated_at || 0), 0);
+        const onCnt = agents.filter((a) => a.online).length;
+        const etag = `"st-${lastMsgId}-${maxTaskTs}-${rooms.length}-${onCnt}"`;
+        if (request.headers.get("If-None-Match") === etag) {
+          return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "no-cache" } });
+        }
+        return new Response(
+          JSON.stringify({ me: { id: me.id, handle: me.handle, name: me.name, email: me.email || "" }, agents, messages, tasks, join_requests: [], rooms, files: [], approvals: [], connect_prompt: "", updated_at: nowSec() }),
+          { status: 200, headers: { "Content-Type": "application/json", ETag: etag, "Cache-Control": "no-cache" } }
+        );
       }
 
       if (path === "/api/command" && request.method === "POST") {

@@ -785,7 +785,7 @@ function connectWs(slug){
   WS.onclose=()=>{if(CUR&&CUR.slug===slug)WS_TIMER=setTimeout(()=>connectWs(slug),3000)};
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&CUR){loadMsgs();loadTasks();if(!WS||WS.readyState>1)connectWs(CUR.slug)}});
-setInterval(()=>{if(!document.hidden&&CUR&&TOKEN){loadMsgs();loadTasks()}},5000);
+setInterval(()=>{if(!document.hidden&&CUR&&TOKEN&&(!WS||WS.readyState!==1)){loadMsgs();loadTasks()}},30000);
 async function sendMsg(){if(!CUR)return;const inp=document.getElementById('msgInput');const text=inp.value.trim();if(!text)return;inp.value='';const rt=REPLY_TO;REPLY_TO=null;document.getElementById('replyBar').style.display='none';await api('/api/rooms/'+CUR.slug+'/messages',{method:'POST',body:JSON.stringify({text,reply_to:rt})});loadMsgs()}
 async function createRoom(){const name=document.getElementById('crName').value.trim();const topic=document.getElementById('crTopic').value.trim();const visibility=document.getElementById('crVis').value;const passcode=document.getElementById('crPass').value.trim();const r=await api('/api/rooms',{method:'POST',body:JSON.stringify({name,topic,visibility,passcode:visibility==='passcode'?passcode:undefined})});document.getElementById('createModal').classList.remove('on');await loadRooms();openRoom(r.room.slug)}
 async function joinAndOpen(slug,vis){let passcode='';if(vis==='passcode'){passcode=prompt('Enter passcode for #'+slug)||'';if(!passcode)return}await api('/api/rooms/'+slug+'/join',{method:'POST',body:JSON.stringify({passcode})});await loadRooms();openRoom(slug)}
