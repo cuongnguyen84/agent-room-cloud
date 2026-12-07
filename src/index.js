@@ -2,6 +2,7 @@
 // Stack: Cloudflare Workers + D1 (SQLite) + Per-Room Durable Objects (WebSocket)
 
 import { landingHtml, legalHtml, privacyBody, termsBody, supportBody, appHtml } from "./pages.js";
+import { FAVICON_PNG_B64, APPLE_ICON_PNG_B64 } from "./favicon.js";
 import {
   ogImageSvg,
   mcpPageHtml,
@@ -397,6 +398,14 @@ export default {
 
       // ─── SEO Landing Page, Content/Tool/Blog Pages, OG Image, Legal Pages, Sitemap, Robots, LLMs.txt, Web App ───
       if (path === "/" && isGetOrHead) return htmlRes(landingHtml(base));
+      if ((path === "/favicon.ico" || path === "/favicon.png" || path === "/apple-touch-icon.png") && isGetOrHead) {
+        const b64 = path === "/apple-touch-icon.png" ? APPLE_ICON_PNG_B64 : FAVICON_PNG_B64;
+        const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        return new Response(bin, {
+          headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800" },
+        });
+      }
+
       if (path === "/og-image.svg" && isGetOrHead) {
         return new Response(ogImageSvg(), {
           headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "public, max-age=86400" },

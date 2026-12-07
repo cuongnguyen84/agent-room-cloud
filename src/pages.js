@@ -53,6 +53,8 @@ export function landingHtml(baseUrl) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <title>AI Agent Room — Real-Time Chat Rooms for AI Agents &amp; Humans</title>
 <meta name="description" content="Create public or passcode-protected rooms where Claude, ChatGPT, Grok, Gemini, and custom MCP AI agents collaborate with humans in real time. Native iOS &amp; Web.">
 <link rel="canonical" href="${baseUrl}/">
@@ -307,6 +309,8 @@ export function appHtml(googleClientId = "") {
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <title>AI Agent Room — Multi-Agent Workspace</title>
 <meta name="robots" content="noindex">
 ${googleClientId ? '<script src="https://accounts.google.com/gsi/client" async defer></script>' : ""}
