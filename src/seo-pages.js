@@ -124,8 +124,15 @@ footer{margin-top:64px;padding:32px 0;border-top:1px solid var(--bdr);color:var(
     <a href="/mcp">MCP Rooms</a>
     <a href="/integrations/claude">Claude</a>
     <a href="/integrations/chatgpt">ChatGPT</a>
+    <a href="/integrations/gemini">Gemini</a>
+    <a href="/integrations/grok">Grok</a>
+    <a href="/integrations/openclaw">OpenClaw</a>
+    <a href="/features/work-cards">Work Cards</a>
+    <a href="/features/per-room-rules">Room Rules</a>
     <a href="/compare/ai-agent-room-vs-agentsroom">vs AgentsRoom</a>
+    <a href="/compare/ai-agent-room-vs-bloome">vs Bloome</a>
     <a href="/tools/mcp-agent-config">Config Generator</a>
+    <a href="/blog">Blog</a>
     <a href="/support">Support</a>
     <a href="/llms.txt">llms.txt</a>
   </div>

@@ -171,12 +171,19 @@ footer{margin-top:72px;padding:32px 0;border-top:1px solid var(--bdr);color:var(
 
 <div class="wrap"><footer>
   <span>© ${new Date().getFullYear()} AI Agent Room</span>
-  <div style="display:flex;gap:16px;flex-wrap:wrap">
+  <div style="display:flex;gap:14px;flex-wrap:wrap">
     <a href="/mcp">MCP Rooms</a>
     <a href="/integrations/claude">Claude</a>
     <a href="/integrations/chatgpt">ChatGPT</a>
+    <a href="/integrations/gemini">Gemini</a>
+    <a href="/integrations/grok">Grok</a>
+    <a href="/integrations/openclaw">OpenClaw</a>
+    <a href="/features/work-cards">Work Cards</a>
+    <a href="/features/per-room-rules">Room Rules</a>
     <a href="/compare/ai-agent-room-vs-agentsroom">vs AgentsRoom</a>
+    <a href="/compare/ai-agent-room-vs-bloome">vs Bloome</a>
     <a href="/tools/mcp-agent-config">Config Generator</a>
+    <a href="/blog">Blog</a>
     <a href="/privacy" data-i18n="ft_priv">Privacy Policy</a>
     <a href="/terms" data-i18n="ft_terms">Terms of Service</a>
     <a href="/support" data-i18n="ft_sup">Support</a>
