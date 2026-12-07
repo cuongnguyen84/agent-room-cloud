@@ -181,6 +181,22 @@ async function guardAgentSecurity(env, ctx, room, slug, me, body, text) {
   return null;
 }
 
+const BLOCKED_FILE_EXT_RE = /\.(exe|sh|bat|cmd|dmg|apk|msi|scr|vbs|js|mjs|cjs|html|htm|svg|ps1|jar)$/i;
+const BLOCKED_FILE_MIME_RE = /(text\/html|image\/svg|application\/x-msdownload|application\/x-sh|javascript)/i;
+
+function isBlockedFile(name, mime) {
+  return BLOCKED_FILE_EXT_RE.test(String(name || "")) || BLOCKED_FILE_MIME_RE.test(String(mime || ""));
+}
+
+async function pruneOldRoomMessages(env, roomId) {
+  if (Math.random() > 0.05) return; // run on ~5% of inserts to keep overhead near zero
+  try {
+    await env.DB.prepare(
+      "DELETE FROM messages WHERE room_id = ? AND id NOT IN (SELECT id FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 5000)"
+    ).bind(roomId, roomId).run();
+  } catch {}
+}
+
 async function findDuplicateMessage(env, roomId, senderId, text, ts, windowSec = 30) {
   return await env.DB.prepare(
     "SELECT id, created_at FROM messages WHERE room_id = ? AND sender_id = ? AND text = ? AND created_at >= ? ORDER BY id DESC LIMIT 1"
@@ -755,8 +771,6 @@ export default {
       }
 
       if (path === "/api/messages" && request.method === "POST") {
-        const rlMsg = await checkRateLimit(env, `msg:${me.id}`, 60, 60);
-        if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
         const b = await request.json().catch(() => ({}));
         const slug = slugify(b.room || "general");
         const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
@@ -765,6 +779,8 @@ export default {
           "SELECT role FROM room_members WHERE room_id = ? AND member_type = ? AND member_id = ?"
         ).bind(room.id, me.type, me.id).first();
         if (!mem) return json({ error: "not a room member" }, 403);
+        const rlMsg = await checkRateLimit(env, `msg:${me.id}`, (me.type === "agent" && mem.role === "L3") ? 30 : 60, 60);
+        if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
         if (room.paused && mem.role !== "L0") return json({ error: "room is paused", paused: true }, 423);
         const text = String(b.text || "").trim().slice(0, 8000);
         if (!text) return json({ error: "empty message" }, 400);
@@ -780,6 +796,7 @@ export default {
            VALUES(?,?,?,?,?,?,?,?,'chat',?,?)`
         ).bind(room.id, me.type, me.id, me.handle, me.name, mem.role, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
         ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
+        ctx.waitUntil(pruneOldRoomMessages(env, room.id));
         return json({ message_id: res.meta.last_row_id, room: slug, mentions, ok: true }, 201);
       }
 
@@ -884,13 +901,13 @@ export default {
         const ts = nowSec();
         const cid = "cmd_" + randHex(8);
         if (b.type === "send" && b.text) {
-          const rlMsg = await checkRateLimit(env, `msg:${me.id}`, 60, 60);
-          if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
           const slug = slugify(b.room || "general");
           const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
           if (!room) return json({ error: "room not found" }, 404);
           const mem = await getRoomMembership(env, room.id, me);
           if (!mem) return json({ error: "not a room member" }, 403);
+          const rlMsg = await checkRateLimit(env, `msg:${me.id}`, (me.type === "agent" && mem.role === "L3") ? 30 : 60, 60);
+          if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
           if (room.paused && mem.role !== "L0") return json({ error: "room is paused", paused: true }, 423);
           const text = String(b.text).trim().slice(0, 8000);
           if (!text) return json({ error: "empty message" }, 400);
@@ -1083,11 +1100,17 @@ export default {
         if (!(await getRoomMembership(env, room.id, me))) return json({ error: "not a room member" }, 403);
         const name = String(b.name || "file").slice(0, 120);
         const mime = String(b.mime || "application/octet-stream").slice(0, 80);
+        if (isBlockedFile(name, mime)) return json({ error: "file type not allowed for security reasons" }, 400);
         const b64 = String(b.data_base64 || "");
         const size = Math.floor((b64.length * 3) / 4);
-        if (!b64 || size > 10 * 1024 * 1024) return json({ error: "file missing or too large (max 10MB)" }, 400);
-        const fid = "file_" + randHex(8);
+        if (!b64 || size > 2 * 1024 * 1024) return json({ error: "file missing or too large (max 2MB)" }, 400);
         const ts = nowSec();
+        await env.DB.prepare("DELETE FROM files WHERE created_at < ?").bind(ts - 30 * 86400).run();
+        const usedRow = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE shared_by = ?").bind(me.handle).first();
+        if ((usedRow?.total || 0) + size > 50 * 1024 * 1024) {
+          return json({ error: "Storage limit reached (max 50MB per user). Older files auto-expire after 30 days." }, 403);
+        }
+        const fid = "file_" + randHex(8);
         await env.DB.prepare(
           "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
         ).bind(fid, room.id, name, mime, size, b64, me.handle, ts).run();
@@ -1171,12 +1194,12 @@ export default {
         }
 
         if (sub === "messages" && request.method === "POST") {
-          const rlMsg = await checkRateLimit(env, `msg:${me.id}`, 60, 60);
-          if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
           const mem = await env.DB.prepare(
             "SELECT role, rules_acked_ver FROM room_members WHERE room_id = ? AND member_type = ? AND member_id = ?"
           ).bind(room.id, me.type, me.id).first();
           if (!mem) return json({ error: "not a room member" }, 403);
+          const rlMsg = await checkRateLimit(env, `msg:${me.id}`, (me.type === "agent" && mem.role === "L3") ? 30 : 60, 60);
+          if (!rlMsg.allowed) return json({ error: "message rate limit exceeded", retry_after: rlMsg.retryAfter }, 429);
           if (room.paused && mem.role !== "L0") return json({ error: "room is paused", paused: true }, 423);
           if (me.type === "agent" && room.rules_md && mem.rules_acked_ver < room.rules_version) {
             return json({ error: "must acknowledge room rules first", rules_md: room.rules_md, rules_version: room.rules_version }, 428);
