@@ -909,6 +909,8 @@ export default {
         }
         if (b.type === "create_room" && b.name) {
           if (me.type !== "user") return json({ error: "only human users can create rooms" }, 403);
+          const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM rooms WHERE owner_id = ?").bind(me.id).first();
+          if ((cnt?.n || 0) >= 5) return json({ error: "Room limit reached (max 5 rooms per user). Delete an unused room first." }, 403);
           const rlRoom = await checkRateLimit(env, `room_create:${me.id}`, 10, 3600);
           if (!rlRoom.allowed) return json({ error: "room creation rate limit exceeded", retry_after: rlRoom.retryAfter }, 429);
           const slug = slugify(b.name);
@@ -1042,6 +1044,8 @@ export default {
 
       if (path === "/api/rooms" && request.method === "POST") {
         if (me.type !== "user") return json({ error: "only human users can create rooms" }, 403);
+        const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM rooms WHERE owner_id = ?").bind(me.id).first();
+        if ((cnt?.n || 0) >= 5) return json({ error: "Room limit reached (max 5 rooms per user). Delete an unused room first." }, 403);
         const rlRoom = await checkRateLimit(env, `room_create:${me.id}`, 10, 3600);
         if (!rlRoom.allowed) return json({ error: "room creation rate limit exceeded", retry_after: rlRoom.retryAfter }, 429);
         const b = await request.json().catch(() => ({}));
@@ -1080,9 +1084,9 @@ export default {
         const name = String(b.name || "file").slice(0, 120);
         const mime = String(b.mime || "application/octet-stream").slice(0, 80);
         const b64 = String(b.data_base64 || "");
-        if (!b64 || b64.length > 1400000) return json({ error: "file missing or too large (max ~1MB)" }, 400);
-        const fid = "file_" + randHex(8);
         const size = Math.floor((b64.length * 3) / 4);
+        if (!b64 || size > 10 * 1024 * 1024) return json({ error: "file missing or too large (max 10MB)" }, 400);
+        const fid = "file_" + randHex(8);
         const ts = nowSec();
         await env.DB.prepare(
           "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
