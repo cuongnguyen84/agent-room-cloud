@@ -783,9 +783,14 @@ export default {
           for (const m of orderedMsgs) {
             if (m.sender_handle) maxMsgByHandle[m.sender_handle] = Math.max(maxMsgByHandle[m.sender_handle] || 0, m.id);
           }
+          const meHandleLower = (me.handle || "").toLowerCase();
           for (const m of orderedMsgs) {
             let mentions = [];
             try { mentions = JSON.parse(m.mentions_json || "[]"); } catch {}
+            const iosMentions = [...mentions];
+            if (meHandleLower && iosMentions.some((h) => String(h).toLowerCase() === meHandleLower) && !iosMentions.includes("owner")) {
+              iosMentions.push("owner");
+            }
             const targets = mentions.includes("all")
               ? memberHandles.filter((h) => h !== m.sender_handle)
               : mentions.filter((h) => h !== m.sender_handle && memberSet.has(h));
@@ -797,7 +802,7 @@ export default {
               id: m.id, room: r.slug,
               sender: (m.sender_type === "user" && m.sender_id === me.id) ? "owner" : m.sender_handle,
               text: m.text, reply_to: m.reply_to, mode: m.mode || "chat",
-              task_id: m.task_id, mentions, receipts, created_at: m.created_at,
+              task_id: m.task_id, mentions: iosMentions, receipts, created_at: m.created_at,
             });
           }
           const { results: rTasks } = await env.DB.prepare(
