@@ -648,16 +648,19 @@ async function openRoom(slug){
   document.getElementById('roomSetBtn').style.display=isOwn?'':'none';
   document.getElementById('delRoomBtn').style.display=isOwn?'':'none';
   loadRooms();
-  await Promise.all([loadMsgs(),loadTasks(),loadMembers(),loadFiles()]);
+  await Promise.all([loadMsgs(true),loadTasks(),loadMembers(),loadFiles()]);
   connectWs(slug);
 }
-async function loadMsgs(){
+async function loadMsgs(forceScroll){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/messages?limit=60');
-  CUR_MSGS=d.messages||[];
-  renderMsgs();
+  const next=d.messages||[];
+  const same=!forceScroll&&next.length===CUR_MSGS.length&&(next.length===0||next[next.length-1].id===CUR_MSGS[CUR_MSGS.length-1].id);
+  if(same)return;
+  CUR_MSGS=next;
+  renderMsgs(!!forceScroll);
 }
-function renderMsgs(){
+function renderMsgs(forceScroll){
   const q=(document.getElementById('searchBox')?.value||'').trim().toLowerCase();
   const msgs=CUR_MSGS.filter(m=>{
     if(ONLY_ME&&ME&&!(m.text||'').toLowerCase().includes('@'+ME.handle.toLowerCase())&&!(m.text||'').toLowerCase().includes('@owner'))return false;
@@ -665,6 +668,8 @@ function renderMsgs(){
     return true;
   });
   const box=document.getElementById('msgs');
+  const prevTop=box.scrollTop;
+  const nearBottom=(box.scrollHeight-box.scrollTop-box.clientHeight)<80;
   function rcptHtml(m,idx){
     let mens=[];try{mens=JSON.parse(m.mentions_json||'[]')}catch{}
     if(!mens.length)return '';
@@ -678,7 +683,8 @@ function renderMsgs(){
   }
   const myMsgIds=new Set(CUR_MSGS.filter(x=>ME&&x.sender_type==='user'&&x.sender_id===ME.id).map(x=>x.id));
   box.innerHTML=msgs.map((m,idx)=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;let mens=[];try{mens=JSON.parse(m.mentions_json||'[]')}catch{}const mh=ME?(ME.handle||'').toLowerCase():'';const replyMe=!isMe&&ME&&(myMsgIds.has(m.reply_to)||mens.some(h=>{const l=String(h).toLowerCase();return l===mh||l==='owner'}));return '<div class="mRow'+(replyMe?' replyMe':'')+'"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span><span class="mActs"><a href="#" onclick="startReply('+m.id+',\\''+esc(m.sender_handle)+'\\');return false">↩ Reply</a>'+(isMe?'':'<a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a>')+'</span></div>'+(replyMe?'<div><span class="replyBadge">↩ Reply to you</span></div>':'')+(m.reply_to?'<div class="meta" style="margin-bottom:2px">↳ Reply to #'+m.reply_to+'</div>':'')+'<div class="mTxt">'+fmtRich(m.text)+'</div>'+rcptHtml(m,idx)+'</div></div>'}).join('')||'<div class="meta">No messages match.</div>';
-  box.scrollTop=box.scrollHeight;
+  if(forceScroll||nearBottom)box.scrollTop=box.scrollHeight;
+  else box.scrollTop=prevTop;
 }
 function startReply(id,h){REPLY_TO=id;document.getElementById('replyTxt').textContent='Replying to #'+id+' (@'+h+')';document.getElementById('replyBar').style.display='flex';document.getElementById('msgInput').focus()}
 async function togglePause(){if(!CUR)return;const next=!CUR.paused;await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify({paused:next})});CUR.paused=next;await loadRooms();openRoom(CUR.slug)}
