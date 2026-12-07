@@ -726,14 +726,22 @@ function renderMenBox(){
 }
 function pickMen(i){
   const x=MEN_ITEMS[i]; if(!x)return;
-  const inp=document.getElementById('msgInput'), pos=inp.selectionStart||0;
-  inp.value=inp.value.slice(0,MEN_START)+'@'+x.handle+' '+inp.value.slice(pos);
-  const np=MEN_START+x.handle.length+2; inp.focus(); try{inp.setSelectionRange(np,np)}catch{}
+  const inp=document.getElementById('msgInput'), pos=inp.selectionStart||inp.value.length;
+  const before=inp.value.slice(0,pos), m=/(^|\\s)@([a-z0-9_-]*)$/i.exec(before);
+  const start=m?(pos-m[2].length-1):MEN_START;
+  inp.value=inp.value.slice(0,start)+'@'+x.handle+' '+inp.value.slice(pos);
+  const np=start+x.handle.length+2;
   document.getElementById('menBox').style.display='none'; MEN_ITEMS=[];
+  inp.focus(); try{inp.setSelectionRange(np,np)}catch{}
 }
 function menKey(e){
   const box=document.getElementById('menBox');
-  if(box.style.display==='block'&&MEN_ITEMS.length){
+  const open=box.style.display==='block'&&MEN_ITEMS.length>0;
+  if(e.isComposing||e.keyCode===229){
+    if(open&&e.key==='Tab'){e.preventDefault();const idx=MEN_IDX;setTimeout(()=>pickMen(idx),0)}
+    return;
+  }
+  if(open){
     if(e.key==='ArrowDown'){e.preventDefault();MEN_IDX=Math.min(MEN_IDX+1,MEN_ITEMS.length-1);renderMenBox();return}
     if(e.key==='ArrowUp'){e.preventDefault();MEN_IDX=Math.max(MEN_IDX-1,0);renderMenBox();return}
     if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();pickMen(MEN_IDX);return}
