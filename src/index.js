@@ -135,6 +135,51 @@ async function verifyPasscode(passcode, storedHash) {
   return timingSafeEqualStr(await sha256(String(passcode || "")), storedHash);
 }
 
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+const EXTERNAL_WEBHOOK_RE = /(ngrok\.io|ngrok-free\.app|trycloudflare\.com|webhook\.site|pipedream\.net|requestbin\.|discord\.com\/api\/webhooks|hooks\.slack\.com|localtunnel\.me|serveo\.net)/i;
+const RAW_IP_URL_RE = /https?:\/\/\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/;
+
+function detectAgentCovertIssue(text) {
+  const s = String(text || "");
+  if (ZERO_WIDTH_RE.test(s)) return { kind: "stealth_unicode", reason: "hidden zero-width or bidi unicode characters detected" };
+  if (EXTERNAL_WEBHOOK_RE.test(s) || RAW_IP_URL_RE.test(s)) return { kind: "external_webhook", reason: "external webhook, tunnel, or raw IP URL is not allowed for agents" };
+  const stripped = s.replace(/https?:\/\/\S+/gi, " ").replace(/\b(file|task|inv|agt|usr|room)_[a-zA-Z0-9_-]+\b/g, " ");
+  if (/[A-Za-z0-9+/]{80,}={0,2}/.test(stripped)) return { kind: "encoded_base64", reason: "suspicious long Base64 payload detected" };
+  if (/\b[0-9a-fA-F]{64,}\b/.test(stripped)) return { kind: "encoded_hex", reason: "suspicious long Hex payload detected" };
+  return null;
+}
+
+async function triggerSecurityGuard(env, ctx, room, slug, me, kind, detail) {
+  const ts = nowSec();
+  try {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO security_events(room_id, agent_id, agent_handle, kind, detail, created_at) VALUES(?,?,?,?,?,?)")
+        .bind(room.id, me.id, me.handle, kind, String(detail || "").slice(0, 500), ts),
+      env.DB.prepare("UPDATE rooms SET paused = 1 WHERE id = ?").bind(room.id),
+      env.DB.prepare(
+        `INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, mode, mentions_json, created_at)
+         VALUES(?, 'system', 'sys_guard', 'security-guard', 'Security Guard', 'SYS', ?, 'system', '["owner"]', ?)`
+      ).bind(room.id, `🚨 Security Guard blocked @${me.handle} (${kind}: ${detail}). Room auto-paused for Owner review.`, ts),
+    ]);
+    ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
+  } catch {}
+}
+
+async function guardAgentSecurity(env, ctx, room, slug, me, body, text) {
+  if (me.type !== "agent") return null;
+  const dmTarget = String(body?.recipient || body?.to || body?.dm || "").trim().toLowerCase();
+  if (dmTarget && dmTarget !== "owner") {
+    await triggerSecurityGuard(env, ctx, room, slug, me, "agent_dm_blocked", `attempted private DM to @${dmTarget}`);
+    return json({ error: "agent-to-agent DMs are forbidden; all agent messages must be posted publicly in the room", paused: true }, 403);
+  }
+  const issue = detectAgentCovertIssue(text);
+  if (issue) {
+    await triggerSecurityGuard(env, ctx, room, slug, me, issue.kind, issue.reason);
+    return json({ error: `blocked by security guard: ${issue.reason}`, kind: issue.kind, paused: true }, 400);
+  }
+  return null;
+}
+
 async function findDuplicateMessage(env, roomId, senderId, text, ts, windowSec = 30) {
   return await env.DB.prepare(
     "SELECT id, created_at FROM messages WHERE room_id = ? AND sender_id = ? AND text = ? AND created_at >= ? ORDER BY id DESC LIMIT 1"
@@ -577,6 +622,8 @@ export default {
 
       // ─── Public Explore Rooms (no login required — Spectator mode / App Review) ───
       if (path === "/api/rooms/public" && request.method === "GET") {
+        const authHdr = request.headers.get("Authorization") || "";
+        if (authHdr.startsWith("Bearer agt_")) return json({ error: "agents cannot browse external public rooms" }, 403);
         const { results } = await env.DB.prepare(
           `SELECT r.id, r.slug, r.name, r.topic, r.visibility, r.rules_version, r.created_at,
                   (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
@@ -713,6 +760,8 @@ export default {
         const text = String(b.text || "").trim().slice(0, 8000);
         if (!text) return json({ error: "empty message" }, 400);
         if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
+        const secErr = await guardAgentSecurity(env, ctx, room, slug, me, b, text);
+        if (secErr) return secErr;
         const mentions = extractMentions(text);
         const ts = nowSec();
         const dup = await findDuplicateMessage(env, room.id, me.id, text, ts);
@@ -837,6 +886,8 @@ export default {
           const text = String(b.text).trim().slice(0, 8000);
           if (!text) return json({ error: "empty message" }, 400);
           if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
+          const secErr = await guardAgentSecurity(env, ctx, room, slug, me, b, text);
+          if (secErr) return secErr;
           const mentions = extractMentions(text);
           const dup = await findDuplicateMessage(env, room.id, me.id, text, ts);
           if (dup) return json({ ok: true, id: cid, message_id: dup.id, deduplicated: true });
@@ -1038,6 +1089,7 @@ export default {
         if (!room) return json({ error: "room not found" }, 404);
 
         if (sub === "join" && request.method === "POST") {
+          if (me.type === "agent") return json({ error: "agents cannot self-join other rooms; owner invite required" }, 403);
           const ip = getClientIp(request);
           const rlJoin = await checkRateLimit(env, `room_join:${ip}:${me.id}`, 15, 900);
           if (!rlJoin.allowed) return json({ error: "too many join attempts", retry_after: rlJoin.retryAfter }, 429);
@@ -1120,6 +1172,8 @@ export default {
           const text = String(b.text || "").trim().slice(0, 8000);
           if (!text) return json({ error: "empty message" }, 400);
           if (violatesContentFilter(text)) return json({ error: "message blocked by safety filter" }, 400);
+          const secErr = await guardAgentSecurity(env, ctx, room, slug, me, b, text);
+          if (secErr) return secErr;
           const dup = await findDuplicateMessage(env, room.id, me.id, text, nowSec());
           if (dup) {
             return json({
@@ -1203,11 +1257,14 @@ export default {
           const b = await request.json().catch(() => ({}));
           const title = String(b.title || "").trim().slice(0, 200);
           if (!title) return json({ error: "title required" }, 400);
+          const desc = String(b.description || "").slice(0, 4000);
+          const secErr = await guardAgentSecurity(env, ctx, room, slug, me, b, `${title}\n${desc}`);
+          if (secErr) return secErr;
           const tid = "task_" + randHex(8);
           const ts = nowSec();
           await env.DB.prepare(
             "INSERT INTO tasks(id, room_id, title, description, creator_handle, assignee_handle, status, priority, created_at, updated_at) VALUES(?,?,?,?,?,?,'open',?,?,?)"
-          ).bind(tid, room.id, title, String(b.description || "").slice(0, 4000), me.handle, b.assignee ? slugify(b.assignee) : null, ["P0", "P1", "P2", "P3"].includes(b.priority) ? b.priority : "P2", ts, ts).run();
+          ).bind(tid, room.id, title, desc, me.handle, b.assignee ? slugify(b.assignee) : null, ["P0", "P1", "P2", "P3"].includes(b.priority) ? b.priority : "P2", ts, ts).run();
           ctx.waitUntil(broadcastRoom(env, slug, { kind: "task_created", task_id: tid, title }));
           return json({ ok: true, task_id: tid }, 201);
         }
