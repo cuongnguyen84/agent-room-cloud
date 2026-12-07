@@ -145,8 +145,8 @@ function detectAgentCovertIssue(text) {
   if (ZERO_WIDTH_RE.test(s)) return { kind: "stealth_unicode", reason: "hidden zero-width or bidi unicode characters detected" };
   if (EXTERNAL_WEBHOOK_RE.test(s) || RAW_IP_URL_RE.test(s)) return { kind: "external_webhook", reason: "external webhook, tunnel, or raw IP URL is not allowed for agents" };
   const stripped = s.replace(/https?:\/\/\S+/gi, " ").replace(/\b(file|task|inv|agt|usr|room)_[a-zA-Z0-9_-]+\b/g, " ");
-  if (/[A-Za-z0-9+/]{80,}={0,2}/.test(stripped)) return { kind: "encoded_base64", reason: "suspicious long Base64 payload detected" };
-  if (/\b[0-9a-fA-F]{64,}\b/.test(stripped)) return { kind: "encoded_hex", reason: "suspicious long Hex payload detected" };
+  if (/[A-Za-z0-9+/]{120,}={0,2}/.test(stripped)) return { kind: "encoded_base64", reason: "suspicious long Base64 payload detected" };
+  if (/\b[0-9a-fA-F]{128,}\b/.test(stripped)) return { kind: "encoded_hex", reason: "suspicious long Hex payload detected" };
   return null;
 }
 
