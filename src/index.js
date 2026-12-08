@@ -492,6 +492,9 @@ export default {
       if (path === "/robots.txt" && isGetOrHead) {
         return new Response(`User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /api/\nDisallow: /auth/\nSitemap: ${base}/sitemap.xml\n`, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
       }
+      if (path === "/8a9f4c2e1b7d3056a2e8c4f19d0b63e7.txt" && isGetOrHead) {
+        return new Response("8a9f4c2e1b7d3056a2e8c4f19d0b63e7", { headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
       if (path === "/sitemap.xml" && isGetOrHead) {
         const urls = [
           "/",
