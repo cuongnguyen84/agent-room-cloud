@@ -5,6 +5,7 @@ import { landingHtml, legalHtml, privacyBody, termsBody, supportBody, appHtml } 
 import { FAVICON_PNG_B64, APPLE_ICON_PNG_B64 } from "./favicon.js";
 import { handleMcpRpc } from "./mcp.js";
 import { adminHtml } from "./admin.js";
+import { sendApnsToUser, verifyAppleIdentityToken } from "./apns.js";
 import {
   ogImageSvg,
   mcpPageHtml,
@@ -189,6 +190,11 @@ async function triggerSecurityGuard(env, ctx, room, slug, me, kind, detail) {
     ]);
     ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
     ctx.waitUntil(notifyRoomWebhook(room, slug, `🚨 Security Guard paused room`, `@${me.handle} blocked (${kind}: ${detail})`));
+    ctx.waitUntil(sendApnsToUser(env, room.owner_id, {
+      title: `🚨 #${slug} auto-paused`,
+      body: `Security Guard blocked @${me.handle} (${kind})`,
+      category: "APPROVAL", room: slug, handle: me.handle, kind: "approval",
+    }));
   } catch {}
 }
 
@@ -692,9 +698,25 @@ export default {
         return json({ ok: true, token, user: { id: user.id, handle: user.handle, display_name: user.display_name, email: user.email, eula_accepted_at: user.eula_accepted_at } });
       }
 
-      // ─── Auth: Sign in with Apple (disabled until Apple JWKS verification is configured) ───
+      // ─── Auth: Sign in with Apple (JWKS RS256 verification) ───
       if (path === "/api/auth/apple" && request.method === "POST") {
-        return json({ error: "Sign in with Apple is not configured yet" }, 501);
+        const ip = getClientIp(request);
+        const rlA = await checkRateLimit(env, `apple:${ip}`, 15, 900);
+        if (!rlA.allowed) return json({ error: "too many auth requests", retry_after: rlA.retryAfter }, 429);
+        const b = await request.json().catch(() => ({}));
+        if (!b.identity_token) return json({ error: "identity_token required" }, 400);
+        try {
+          const verified = await verifyAppleIdentityToken(b.identity_token, env.APPLE_BUNDLE_ID || "net.thepicklehub.agentroom");
+          const user = await findOrCreateUser(env, {
+            email: verified.email || b.email || null,
+            displayName: b.full_name || null,
+            appleSub: verified.sub,
+          });
+          const token = await issueSession(env, user.id);
+          return json({ ok: true, token, user: { id: user.id, email: user.email, handle: user.handle, name: user.display_name } });
+        } catch (e) {
+          return json({ error: e.message || "Apple Sign In verification failed" }, 401);
+        }
       }
 
       // ─── Public Explore Rooms (no login required — Spectator mode / App Review) ───
@@ -849,6 +871,19 @@ export default {
         ).bind(room.id, me.type, me.id, me.handle, me.name, mem.role, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
         ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
         ctx.waitUntil(pruneOldRoomMessages(env, room.id));
+        if (me.type === "agent") {
+          const ownerRow = await env.DB.prepare("SELECT handle FROM users WHERE id = ?").bind(room.owner_id).first();
+          const oh = (ownerRow?.handle || "").toLowerCase();
+          const isAppr = text.includes("[NEED_OWNER]");
+          const tagsOwner = mentions.some((x) => { const l = String(x).toLowerCase(); return l === "owner" || (oh && l === oh); });
+          if (isAppr || tagsOwner) {
+            ctx.waitUntil(sendApnsToUser(env, room.owner_id, {
+              title: isAppr ? `⚠️ Approval needed in #${slug}` : `#${slug} · @${me.handle}`,
+              body: text, category: isAppr ? "APPROVAL" : "MENTION",
+              room: slug, messageId: res.meta.last_row_id, handle: me.handle, kind: isAppr ? "approval" : "mention",
+            }));
+          }
+        }
         return json({ message_id: res.meta.last_row_id, room: slug, mentions, ok: true }, 201);
       }
 
@@ -1049,6 +1084,22 @@ export default {
           } else {
             await env.DB.prepare("UPDATE tasks SET closed_at=?, updated_at=? WHERE id=?").bind(ts, ts, b.task_id).run();
           }
+          return json({ ok: true, id: cid });
+        }
+        if (b.type === "register_device" && b.token) {
+          if (me.type !== "user") return json({ error: "users only" }, 403);
+          const tok = String(b.token).trim().slice(0, 256);
+          const envMode = b.env === "production" ? "production" : "sandbox";
+          const bundleId = String(b.bundle_id || "net.thepicklehub.agentroom").slice(0, 120);
+          const prefsJson = JSON.stringify(b.prefs || {});
+          await env.DB.prepare(
+            `INSERT INTO push_devices(token, user_id, env, bundle_id, prefs_json, updated_at) VALUES(?,?,?,?,?,?)
+             ON CONFLICT(token) DO UPDATE SET user_id=excluded.user_id, env=excluded.env, bundle_id=excluded.bundle_id, prefs_json=excluded.prefs_json, updated_at=excluded.updated_at`
+          ).bind(tok, me.id, envMode, bundleId, prefsJson, ts).run();
+          return json({ ok: true, id: cid });
+        }
+        if (b.type === "unregister_device" && b.token) {
+          await env.DB.prepare("DELETE FROM push_devices WHERE token = ? AND user_id = ?").bind(String(b.token), me.id).run();
           return json({ ok: true, id: cid });
         }
         if (b.type === "delete_task" && b.task_id) {
@@ -1422,12 +1473,20 @@ export default {
           const msg = { id: res.meta.last_row_id, room: slug, sender_handle: me.handle, sender_name: me.name, sender_role: mem.role, text, mentions, created_at: ts };
           ctx.waitUntil(broadcastRoom(env, slug, { kind: "message", message: msg }));
           ctx.waitUntil(pruneOldRoomMessages(env, room.id));
-          if (room.webhook_url && me.type === "agent") {
+          if (me.type === "agent") {
             const ownerRow = await env.DB.prepare("SELECT handle FROM users WHERE id = ?").bind(room.owner_id).first();
             const oh = (ownerRow?.handle || "").toLowerCase();
-            const needsOwner = text.includes("[NEED_OWNER]") || mentions.some((x) => { const l = String(x).toLowerCase(); return l === "owner" || (oh && l === oh); });
+            const isAppr = text.includes("[NEED_OWNER]");
+            const needsOwner = isAppr || mentions.some((x) => { const l = String(x).toLowerCase(); return l === "owner" || (oh && l === oh); });
             if (needsOwner) {
-              ctx.waitUntil(notifyRoomWebhook(room, slug, text.includes("[NEED_OWNER]") ? `⚠️ Approval needed from @${me.handle}` : `💬 @${me.handle} mentioned you`, text));
+              if (room.webhook_url) {
+                ctx.waitUntil(notifyRoomWebhook(room, slug, isAppr ? `⚠️ Approval needed from @${me.handle}` : `💬 @${me.handle} mentioned you`, text));
+              }
+              ctx.waitUntil(sendApnsToUser(env, room.owner_id, {
+                title: isAppr ? `⚠️ Approval needed in #${slug}` : `#${slug} · @${me.handle}`,
+                body: text, category: isAppr ? "APPROVAL" : "MENTION",
+                room: slug, messageId: msg.id, handle: me.handle, kind: isAppr ? "approval" : "mention",
+              }));
             }
           }
           return json({ ok: true, message: msg }, 201);
