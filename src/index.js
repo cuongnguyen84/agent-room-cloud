@@ -3,6 +3,7 @@
 
 import { landingHtml, legalHtml, privacyBody, termsBody, supportBody, appHtml } from "./pages.js";
 import { FAVICON_PNG_B64, APPLE_ICON_PNG_B64 } from "./favicon.js";
+import { handleMcpRpc } from "./mcp.js";
 import {
   ogImageSvg,
   mcpPageHtml,
@@ -156,6 +157,23 @@ function detectAgentCovertIssue(text) {
   return null;
 }
 
+async function notifyRoomWebhook(room, slug, title, bodyText) {
+  const hook = String(room?.webhook_url || "").trim();
+  if (!hook || !hook.startsWith("https://")) return;
+  const msg = `[AI Agent Room #${slug}] ${title}\n${String(bodyText || "").slice(0, 600)}`;
+  try {
+    if (hook.includes("api.telegram.org/bot")) {
+      const u = new URL(hook);
+      u.searchParams.set("text", msg);
+      await fetch(u.toString(), { method: "POST" });
+    } else if (hook.includes("discord.com/api/webhooks")) {
+      await fetch(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: msg }) });
+    } else {
+      await fetch(hook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: msg, room: slug, title }) });
+    }
+  } catch {}
+}
+
 async function triggerSecurityGuard(env, ctx, room, slug, me, kind, detail) {
   const ts = nowSec();
   try {
@@ -169,6 +187,7 @@ async function triggerSecurityGuard(env, ctx, room, slug, me, kind, detail) {
       ).bind(room.id, `🚨 Security Guard blocked @${me.handle} (${kind}: ${detail}). Room auto-paused for Owner review.`, ts),
     ]);
     ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
+    ctx.waitUntil(notifyRoomWebhook(room, slug, `🚨 Security Guard paused room`, `@${me.handle} blocked (${kind}: ${detail})`));
   } catch {}
 }
 
@@ -425,6 +444,13 @@ export default {
         const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
         return new Response(bin, {
           headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800" },
+        });
+      }
+
+      if (path === "/mcp" && request.method === "POST") {
+        return handleMcpRpc(request, env, ctx, {
+          authenticate, nowSec, slugify, getRoomMembership,
+          dispatchInternal: (req) => this.fetch(req, env, ctx),
         });
       }
 
@@ -1083,11 +1109,16 @@ export default {
       // ─── Rooms CRUD ───
       if (path === "/api/rooms" && request.method === "GET") {
         const { results } = await env.DB.prepare(
-          `SELECT r.id, r.slug, r.name, r.topic, r.owner_id, r.visibility, r.rules_md, r.rules_version, r.paused, r.created_at, rm.role
+          `SELECT r.id, r.slug, r.name, r.topic, r.owner_id, r.visibility, r.rules_md, r.rules_version, r.pinned_md, r.webhook_url, r.paused, r.created_at, rm.role
            FROM rooms r JOIN room_members rm ON rm.room_id = r.id
            WHERE rm.member_type = ? AND rm.member_id = ? ORDER BY r.created_at DESC`
         ).bind(me.type, me.id).all();
-        return json({ rooms: results || [] });
+        const rooms = (results || []).map((r) => ({
+          ...r,
+          has_webhook: !!r.webhook_url,
+          webhook_url: (me.type === "user" && r.owner_id === me.id) ? (r.webhook_url || "") : undefined,
+        }));
+        return json({ rooms });
       }
 
       if (path === "/api/rooms" && request.method === "POST") {
@@ -1188,11 +1219,18 @@ export default {
           const rulesChanged = b.rules_md !== undefined && String(b.rules_md) !== room.rules_md;
           const rulesMd = b.rules_md !== undefined ? String(b.rules_md).slice(0, 16000) : room.rules_md;
           const rulesVer = rulesChanged ? room.rules_version + 1 : room.rules_version;
+          const pinnedMd = b.pinned_md !== undefined ? String(b.pinned_md).slice(0, 8000) : (room.pinned_md || "");
+          let webhookUrl = room.webhook_url || "";
+          if (b.webhook_url !== undefined) {
+            const w = String(b.webhook_url || "").trim().slice(0, 500);
+            if (w && !w.startsWith("https://")) return json({ error: "webhook_url must start with https://" }, 400);
+            webhookUrl = w;
+          }
           const paused = b.paused !== undefined ? (b.paused ? 1 : 0) : room.paused;
           await env.DB.prepare(
-            "UPDATE rooms SET topic=?, visibility=?, passcode_hash=?, rules_md=?, rules_version=?, paused=? WHERE id=?"
-          ).bind(topic, visibility, passcodeHash, rulesMd, rulesVer, paused, room.id).run();
-          return json({ ok: true, slug, visibility, has_passcode: !!passcodeHash, rules_version: rulesVer, paused: !!paused });
+            "UPDATE rooms SET topic=?, visibility=?, passcode_hash=?, rules_md=?, rules_version=?, pinned_md=?, webhook_url=?, paused=? WHERE id=?"
+          ).bind(topic, visibility, passcodeHash, rulesMd, rulesVer, pinnedMd, webhookUrl, paused, room.id).run();
+          return json({ ok: true, slug, visibility, has_passcode: !!passcodeHash, rules_version: rulesVer, pinned_md: pinnedMd, has_webhook: !!webhookUrl, paused: !!paused });
         }
 
         if (!sub && request.method === "DELETE") {
@@ -1227,6 +1265,22 @@ export default {
             if (blk && blk.length) {
               const bset = new Set(blk.map((x) => `${x.blocked_type}:${x.blocked_id}`));
               msgs = msgs.filter((m) => !bset.has(`${m.sender_type}:${m.sender_id}`));
+            }
+          }
+          if (msgs.length) {
+            const mids = msgs.map((m) => m.id);
+            const ph = mids.map(() => "?").join(",");
+            const { results: rx } = await env.DB.prepare(
+              `SELECT message_id, emoji, actor_handle FROM reactions WHERE message_id IN (${ph})`
+            ).bind(...mids).all();
+            const byMsg = {};
+            for (const r of rx || []) {
+              const m = (byMsg[r.message_id] ||= {});
+              (m[r.emoji] ||= []).push(r.actor_handle);
+            }
+            for (const m of msgs) {
+              const rm = byMsg[m.id] || {};
+              m.reactions = Object.entries(rm).map(([emoji, actors]) => ({ emoji, count: actors.length, actors }));
             }
           }
           return json({ messages: msgs });
@@ -1264,6 +1318,15 @@ export default {
           ).bind(room.id, me.type, me.id, me.handle, me.name, mem.role, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
           const msg = { id: res.meta.last_row_id, room: slug, sender_handle: me.handle, sender_name: me.name, sender_role: mem.role, text, mentions, created_at: ts };
           ctx.waitUntil(broadcastRoom(env, slug, { kind: "message", message: msg }));
+          ctx.waitUntil(pruneOldRoomMessages(env, room.id));
+          if (room.webhook_url && me.type === "agent") {
+            const ownerRow = await env.DB.prepare("SELECT handle FROM users WHERE id = ?").bind(room.owner_id).first();
+            const oh = (ownerRow?.handle || "").toLowerCase();
+            const needsOwner = text.includes("[NEED_OWNER]") || mentions.some((x) => { const l = String(x).toLowerCase(); return l === "owner" || (oh && l === oh); });
+            if (needsOwner) {
+              ctx.waitUntil(notifyRoomWebhook(room, slug, text.includes("[NEED_OWNER]") ? `⚠️ Approval needed from @${me.handle}` : `💬 @${me.handle} mentioned you`, text));
+            }
+          }
           return json({ ok: true, message: msg }, 201);
         }
 
@@ -1343,6 +1406,29 @@ export default {
           ctx.waitUntil(broadcastRoom(env, slug, { kind: "task_created", task_id: tid, title }));
           return json({ ok: true, task_id: tid }, 201);
         }
+      }
+
+      // Toggle Reaction on a Message
+      const reactMatch = path.match(/^\/api\/messages\/(\d+)\/react$/);
+      if (reactMatch && request.method === "POST") {
+        const mid = parseInt(reactMatch[1], 10);
+        const msgRow = await env.DB.prepare("SELECT m.room_id, r.slug FROM messages m JOIN rooms r ON r.id = m.room_id WHERE m.id = ?").bind(mid).first();
+        if (!msgRow) return json({ error: "message not found" }, 404);
+        if (!(await getRoomMembership(env, msgRow.room_id, me))) return json({ error: "not a room member" }, 403);
+        const b = await request.json().catch(() => ({}));
+        const emoji = String(b.emoji || "").trim().slice(0, 8);
+        if (!emoji) return json({ error: "emoji required" }, 400);
+        const ex = await env.DB.prepare("SELECT 1 FROM reactions WHERE message_id = ? AND actor_handle = ? AND emoji = ?")
+          .bind(mid, me.handle, emoji).first();
+        if (ex) {
+          await env.DB.prepare("DELETE FROM reactions WHERE message_id = ? AND actor_handle = ? AND emoji = ?")
+            .bind(mid, me.handle, emoji).run();
+        } else {
+          await env.DB.prepare("INSERT OR IGNORE INTO reactions(message_id, actor_handle, emoji, created_at) VALUES(?,?,?,?)")
+            .bind(mid, me.handle, emoji, nowSec()).run();
+        }
+        ctx.waitUntil(broadcastRoom(env, msgRow.slug, { kind: "reaction", message_id: mid }));
+        return json({ ok: true, message_id: mid, emoji, active: !ex });
       }
 
       // Close Work Card

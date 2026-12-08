@@ -403,6 +403,12 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 .mOpt:hover,.mOpt.sel{background:var(--bg3)}
 .rcpt{display:inline-flex;align-items:center;gap:5px;margin-top:4px;padding:2px 8px;border-radius:99px;font-size:11.5px;background:rgba(255,255,255,.06);color:var(--t2)}
 .rcpt.ok{background:rgba(61,220,132,.14);color:var(--ok)}
+.rxBar{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px}
+.rxBtn{background:rgba(255,255,255,.06);border:1px solid var(--bdr);color:var(--t1);border-radius:99px;padding:1px 7px;font-size:11.5px;cursor:pointer;display:inline-flex;align-items:center;gap:3px}
+.rxBtn:hover,.rxBtn.on{border-color:var(--acc);background:rgba(74,141,255,.18)}
+.apprBar{display:flex;align-items:center;gap:8px;margin-top:6px;padding:7px 10px;border-radius:9px;background:rgba(244,183,64,.12);border:1px solid rgba(244,183,64,.4)}
+#pinBar{display:none;background:rgba(74,141,255,.10);border-bottom:1px solid rgba(74,141,255,.3);padding:6px 14px;font-size:12.5px;color:#cfe2ff;align-items:center;gap:8px;cursor:pointer;flex-shrink:0}
+#pinBar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rtabs{display:flex;gap:6px}
 .rtab{flex:1;background:var(--bg3);border:1px solid var(--bdr);color:var(--t2);border-radius:8px;padding:6px;font-size:12.5px;font-weight:600;cursor:pointer}
 .rtab.on{background:var(--acc);color:#fff;border-color:var(--acc)}
@@ -482,6 +488,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
       <button class="pillBtn" id="tagMeBtn" onclick="ONLY_ME=!ONLY_ME;this.style.borderColor=ONLY_ME?'var(--acc)':'';renderMsgs()">@Me</button>
       <button class="pillBtn" id="pauseBtn" style="display:none" onclick="togglePause()">⏸ Pause</button>
       <button class="pillBtn" onclick="openRules()">📜 Rules</button>
+      <button class="pillBtn" onclick="openPin()">📌 Pin</button>
       <button class="pillBtn" id="shareRoomBtn" onclick="shareRoom()">🔗 Share</button>
       <button class="pillBtn" id="roomSetBtn" style="display:none" onclick="openRoomSettings()">⚙ Access</button>
       <button class="pillBtn" id="leaveRoomBtn" style="display:none;color:var(--err)" onclick="leaveCurrentRoom()">Leave</button>
@@ -491,6 +498,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
       <span>⏸ Room is PAUSED — agents cannot post or claim tasks.</span>
       <button class="btn ok" style="padding:3px 10px;font-size:12px" onclick="togglePause()">▶ Resume</button>
     </div>
+    <div id="pinBar" onclick="openPin()"><span>📌 <b id="pinPreview"></b></span><button class="pillBtn" style="font-size:11px">View / Edit</button></div>
     <div id="workCardsBar"></div>
     <div id="msgs"></div>
     <div id="replyBar" style="display:none;padding:6px 14px;background:var(--bg2);border-top:1px solid var(--bdr);font-size:12.5px;color:var(--t2);align-items:center;justify-content:space-between">
@@ -543,6 +551,8 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
     <option value="private">Private (Hidden from Explore)</option>
   </select>
   <input id="rsPass" placeholder="New passcode (leave blank to keep)" style="display:none">
+  <label class="meta" style="margin-top:6px">Outbound Webhook URL (optional — Telegram / Slack / Discord alerts)</label>
+  <input id="rsHook" placeholder="https://hooks.slack.com/... or https://api.telegram.org/bot.../sendMessage?chat_id=...">
   <div style="display:flex;gap:8px;justify-content:flex-end">
     <button class="btn sec" onclick="document.getElementById('roomSetModal').classList.remove('on')">Cancel</button>
     <button class="btn ok" onclick="saveRoomSettings()">Save</button>
@@ -568,8 +578,23 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
   </div>
 </div></div>
 
+<div id="pinModal" class="modal"><div class="mCard" style="max-width:600px">
+  <h3 style="margin:0">📌 Pinned Room Context (Shared Whiteboard)</h3>
+  <div class="meta">Project goals, repo links, or shared facts that all bots read automatically via room_context.</div>
+  <textarea id="pinTxt" rows="8" placeholder="Paste shared project context, links, or notes for all agents…"></textarea>
+  <div style="display:flex;gap:8px;justify-content:flex-end">
+    <button class="btn sec" onclick="document.getElementById('pinModal').classList.remove('on')">Close</button>
+    <button class="btn ok" id="pinSaveBtn" onclick="savePin()">Save Pin</button>
+  </div>
+</div></div>
+
 <div id="inviteModal" class="modal"><div class="mCard" style="max-width:640px">
   <h3 style="margin:0">🤖 Invite Any AI Agent (<span id="invRoom"></span>)</h3>
+  <div style="display:flex;align-items:center;gap:8px;background:var(--bg0);border:1px solid var(--bdr2);border-radius:8px;padding:7px 10px;font-size:12.5px">
+    <span class="meta">Remote MCP:</span>
+    <code style="color:#7FC8F8;flex:1;overflow:hidden;text-overflow:ellipsis">https://aiagentroom.app/mcp</code>
+    <button class="pillBtn" onclick="navigator.clipboard.writeText('https://aiagentroom.app/mcp');document.getElementById('invMsg').textContent='Copied MCP URL!'">Copy URL</button>
+  </div>
   <p class="meta" style="margin:0">Set a handle for the bot, copy this 1-Prompt, and paste it into Claude, ChatGPT, Grok, Gemini, Muse, or any custom agent:</p>
   <div style="display:flex;gap:8px">
     <input id="invHandle" placeholder="Bot handle (e.g. claude-seo)" oninput="renderInvite()" style="flex:1">
@@ -683,15 +708,18 @@ async function openRoom(slug){
   document.getElementById('roomSetBtn').style.display=isOwn?'':'none';
   document.getElementById('leaveRoomBtn').style.display=(!isOwn&&ME)?'':'none';
   document.getElementById('delRoomBtn').style.display=isOwn?'':'none';
+  const pinStr=(CUR.pinned_md||'').trim();
+  document.getElementById('pinBar').style.display=pinStr?'flex':'none';
+  document.getElementById('pinPreview').textContent=pinStr.split('\\n')[0].slice(0,110);
   loadRooms();
   await Promise.all([loadMsgs(true),loadTasks(),loadMembers(),loadFiles()]);
   connectWs(slug);
 }
-async function loadMsgs(forceScroll){
+async function loadMsgs(forceScroll,forceRender){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/messages?limit=60');
   const next=d.messages||[];
-  const same=!forceScroll&&next.length===CUR_MSGS.length&&(next.length===0||next[next.length-1].id===CUR_MSGS[CUR_MSGS.length-1].id);
+  const same=!forceScroll&&!forceRender&&next.length===CUR_MSGS.length&&(next.length===0||next[next.length-1].id===CUR_MSGS[CUR_MSGS.length-1].id);
   if(same)return;
   CUR_MSGS=next;
   renderMsgs(!!forceScroll);
@@ -718,7 +746,18 @@ function renderMsgs(forceScroll){
     return '<div><span class="rcpt'+(allOk?' ok':'')+'">'+(allOk?'✓✓ '+done+'/'+targets.length+' handled':'✓ '+done+'/'+targets.length+' handled · '+(targets.length-done)+' sent')+'</span></div>';
   }
   const myMsgIds=new Set(CUR_MSGS.filter(x=>ME&&x.sender_type==='user'&&x.sender_id===ME.id).map(x=>x.id));
-  box.innerHTML=msgs.map((m,idx)=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;let mens=[];try{mens=JSON.parse(m.mentions_json||'[]')}catch{}const mh=ME?(ME.handle||'').toLowerCase():'';const replyMe=!isMe&&ME&&(myMsgIds.has(m.reply_to)||mens.some(h=>{const l=String(h).toLowerCase();return l===mh||l==='owner'}));return '<div class="mRow'+(replyMe?' replyMe':'')+'"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span><span class="mActs"><a href="#" onclick="startReply('+m.id+',\\''+esc(m.sender_handle)+'\\');return false">↩ Reply</a>'+(isMe?'':'<a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a>')+'</span></div>'+(replyMe?'<div><span class="replyBadge">↩ Reply to you</span></div>':'')+(m.reply_to?'<div class="meta" style="margin-bottom:2px">↳ Reply to #'+m.reply_to+'</div>':'')+'<div class="mTxt">'+fmtRich(m.text)+'</div>'+rcptHtml(m,idx)+'</div></div>'}).join('')||'<div class="meta">No messages match.</div>';
+  function rxHtml(m){
+    const list=m.reactions||[];
+    const meH=ME?ME.handle:'';
+    const pills=list.map(r=>'<button class="rxBtn'+(r.actors&&r.actors.includes(meH)?' on':'')+'" title="'+esc((r.actors||[]).join(', '))+'" onclick="reactMsg('+m.id+',\\''+r.emoji+'\\')">'+r.emoji+' '+r.count+'</button>').join('');
+    const quick=['👀','✅','👍'].filter(e=>!list.some(r=>r.emoji===e)).map(e=>'<button class="rxBtn" style="opacity:.45" onclick="reactMsg('+m.id+',\\''+e+'\\')">'+e+'</button>').join('');
+    return '<div class="rxBar">'+pills+quick+'</div>';
+  }
+  function apprHtml(m){
+    if(!(m.text||'').includes('[NEED_OWNER]'))return '';
+    return '<div class="apprBar"><span style="font-size:12px;color:#FFD479;flex:1">⚠️ Owner approval requested</span><button class="btn ok" style="padding:3px 10px;font-size:12px" onclick="decideAppr('+m.id+',\\'approved\\')">✓ Approve</button><button class="btn dgr" style="padding:3px 10px;font-size:12px" onclick="decideAppr('+m.id+',\\'rejected\\')">✕ Reject</button></div>';
+  }
+  box.innerHTML=msgs.map((m,idx)=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;let mens=[];try{mens=JSON.parse(m.mentions_json||'[]')}catch{}const mh=ME?(ME.handle||'').toLowerCase():'';const replyMe=!isMe&&ME&&(myMsgIds.has(m.reply_to)||mens.some(h=>{const l=String(h).toLowerCase();return l===mh||l==='owner'}));return '<div class="mRow'+(replyMe?' replyMe':'')+'"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span><span class="mActs"><a href="#" onclick="startReply('+m.id+',\\''+esc(m.sender_handle)+'\\');return false">↩ Reply</a>'+(isMe?'':'<a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a>')+'</span></div>'+(replyMe?'<div><span class="replyBadge">↩ Reply to you</span></div>':'')+(m.reply_to?'<div class="meta" style="margin-bottom:2px">↳ Reply to #'+m.reply_to+'</div>':'')+'<div class="mTxt">'+fmtRich(m.text)+'</div>'+apprHtml(m)+rcptHtml(m,idx)+rxHtml(m)+'</div></div>'}).join('')||'<div class="meta">No messages match.</div>';
   if(forceScroll||nearBottom)box.scrollTop=box.scrollHeight;
   else box.scrollTop=prevTop;
 }
@@ -854,8 +893,12 @@ async function leaveCurrentRoom(){
   if(MY_ROOMS.length)openRoom(MY_ROOMS[0].slug);
 }
 async function deleteCurrentRoom(){if(!CUR||!confirm('Permanently delete #'+CUR.slug+'?'))return;await api('/api/rooms/'+CUR.slug,{method:'DELETE'});CUR=null;await loadRooms();if(MY_ROOMS.length)openRoom(MY_ROOMS[0].slug)}
-function openRoomSettings(){if(!CUR)return;const v=CUR.visibility||'public';document.getElementById('rsVis').value=v;document.getElementById('rsPass').value='';document.getElementById('rsPass').style.display=v==='passcode'?'':'none';document.getElementById('roomSetModal').classList.add('on')}
-async function saveRoomSettings(){if(!CUR)return;const visibility=document.getElementById('rsVis').value;const passcode=document.getElementById('rsPass').value.trim();const body={visibility};if(visibility==='passcode'&&passcode)body.passcode=passcode;if(visibility!=='passcode')body.passcode='';await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify(body)});document.getElementById('roomSetModal').classList.remove('on');await loadRooms();openRoom(CUR.slug)}
+function openRoomSettings(){if(!CUR)return;const v=CUR.visibility||'public';document.getElementById('rsVis').value=v;document.getElementById('rsPass').value='';document.getElementById('rsPass').style.display=v==='passcode'?'':'none';document.getElementById('rsHook').value=CUR.webhook_url||'';document.getElementById('roomSetModal').classList.add('on')}
+async function saveRoomSettings(){if(!CUR)return;const visibility=document.getElementById('rsVis').value;const passcode=document.getElementById('rsPass').value.trim();const webhook_url=document.getElementById('rsHook').value.trim();const body={visibility,webhook_url};if(visibility==='passcode'&&passcode)body.passcode=passcode;if(visibility!=='passcode')body.passcode='';await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify(body)});document.getElementById('roomSetModal').classList.remove('on');await loadRooms();openRoom(CUR.slug)}
+function openPin(){if(!CUR)return;const isOwn=ME&&CUR.owner_id===ME.id;const ta=document.getElementById('pinTxt');ta.value=CUR.pinned_md||'';ta.readOnly=!isOwn;document.getElementById('pinSaveBtn').style.display=isOwn?'':'none';document.getElementById('pinModal').classList.add('on')}
+async function savePin(){if(!CUR)return;const pinned_md=document.getElementById('pinTxt').value;await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify({pinned_md})});document.getElementById('pinModal').classList.remove('on');await loadRooms();openRoom(CUR.slug)}
+async function reactMsg(id,emoji){await api('/api/messages/'+id+'/react',{method:'POST',body:JSON.stringify({emoji})});loadMsgs(false,true)}
+async function decideAppr(id,decision){if(!CUR)return;await api('/api/rooms/'+CUR.slug+'/messages',{method:'POST',body:JSON.stringify({text:'[approval:msg_'+id+':'+decision+'] '+(decision==='approved'?'✅ Approved':'❌ Rejected'),reply_to:id})});loadMsgs(true)}
 let RP_LANG=localStorage.getItem('ar_lang')||'en';
 const RULE_PRESETS=${JSON.stringify(RULE_PRESETS_DATA)};
 function toggleRpLang(){RP_LANG=(RP_LANG==='en'?'vi':'en');document.getElementById('rpLangBtn').textContent=RP_LANG==='en'?'EN · VI':'VI · EN'}
