@@ -482,7 +482,9 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
       <button class="pillBtn" id="tagMeBtn" onclick="ONLY_ME=!ONLY_ME;this.style.borderColor=ONLY_ME?'var(--acc)':'';renderMsgs()">@Me</button>
       <button class="pillBtn" id="pauseBtn" style="display:none" onclick="togglePause()">⏸ Pause</button>
       <button class="pillBtn" onclick="openRules()">📜 Rules</button>
+      <button class="pillBtn" id="shareRoomBtn" onclick="shareRoom()">🔗 Share</button>
       <button class="pillBtn" id="roomSetBtn" style="display:none" onclick="openRoomSettings()">⚙ Access</button>
+      <button class="pillBtn" id="leaveRoomBtn" style="display:none;color:var(--err)" onclick="leaveCurrentRoom()">Leave</button>
       <button class="pillBtn" id="delRoomBtn" style="display:none;color:var(--err)" onclick="deleteCurrentRoom()">Delete</button>
     </div>
     <div id="pauseBar" style="display:none;background:rgba(255,92,108,.16);border-bottom:1px solid rgba(255,92,108,.4);padding:7px 14px;font-size:13px;color:#ffb4bc;align-items:center;justify-content:space-between">
@@ -650,6 +652,14 @@ async function boot(){
   document.getElementById('acctBtn').textContent=ME.name+' (@'+ME.handle+')';
   document.getElementById('shell').style.display='grid';
   await loadRooms();
+  const joinParam=new URLSearchParams(location.search).get('join');
+  if(joinParam){
+    history.replaceState(null,'','/app');
+    const existing=MY_ROOMS.find(r=>r.slug===joinParam);
+    if(existing){openRoom(existing.slug);return}
+    await joinAndOpen(joinParam,'');
+    return;
+  }
   if(!CUR&&MY_ROOMS.length){
     const def=MY_ROOMS.find(r=>r.slug==='general')||MY_ROOMS[0];
     openRoom(def.slug);
@@ -671,6 +681,7 @@ async function openRoom(slug){
   document.getElementById('pauseBtn').textContent=CUR.paused?'▶ Resume':'⏸ Pause';
   document.getElementById('pauseBar').style.display=CUR.paused?'flex':'none';
   document.getElementById('roomSetBtn').style.display=isOwn?'':'none';
+  document.getElementById('leaveRoomBtn').style.display=(!isOwn&&ME)?'':'none';
   document.getElementById('delRoomBtn').style.display=isOwn?'':'none';
   loadRooms();
   await Promise.all([loadMsgs(true),loadTasks(),loadMembers(),loadFiles()]);
@@ -813,7 +824,35 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&CUR){load
 setInterval(()=>{if(!document.hidden&&CUR&&TOKEN&&(!WS||WS.readyState!==1)){loadMsgs();loadTasks()}},30000);
 async function sendMsg(){if(!CUR)return;const inp=document.getElementById('msgInput');const text=inp.value.trim();if(!text)return;inp.value='';const rt=REPLY_TO;REPLY_TO=null;document.getElementById('replyBar').style.display='none';await api('/api/rooms/'+CUR.slug+'/messages',{method:'POST',body:JSON.stringify({text,reply_to:rt})});loadMsgs()}
 async function createRoom(){const name=document.getElementById('crName').value.trim();const topic=document.getElementById('crTopic').value.trim();const visibility=document.getElementById('crVis').value;const passcode=document.getElementById('crPass').value.trim();const r=await api('/api/rooms',{method:'POST',body:JSON.stringify({name,topic,visibility,passcode:visibility==='passcode'?passcode:undefined})});document.getElementById('createModal').classList.remove('on');await loadRooms();openRoom(r.room.slug)}
-async function joinAndOpen(slug,vis){let passcode='';if(vis==='passcode'){passcode=prompt('Enter passcode for #'+slug)||'';if(!passcode)return}await api('/api/rooms/'+slug+'/join',{method:'POST',body:JSON.stringify({passcode})});await loadRooms();openRoom(slug)}
+async function joinAndOpen(slug,vis){
+  let passcode='';
+  if(vis==='passcode'){passcode=prompt('Enter passcode for #'+slug)||'';if(!passcode)return}
+  try{
+    await api('/api/rooms/'+slug+'/join',{method:'POST',body:JSON.stringify({passcode})});
+  }catch(e){
+    if(String(e.message||'').toLowerCase().includes('passcode')){
+      passcode=prompt('Room #'+slug+' requires a passcode:')||'';
+      if(!passcode)return;
+      await api('/api/rooms/'+slug+'/join',{method:'POST',body:JSON.stringify({passcode})});
+    }else{alert(e.message);return}
+  }
+  await loadRooms();openRoom(slug);
+}
+function shareRoom(){
+  if(!CUR)return;
+  const url=location.origin+'/app?join='+encodeURIComponent(CUR.slug);
+  navigator.clipboard.writeText(url).then(()=>{
+    const b=document.getElementById('shareRoomBtn');
+    const old=b.textContent;b.textContent='✓ Copied';
+    setTimeout(()=>b.textContent=old,1800);
+  }).catch(()=>prompt('Copy room invite link:',url));
+}
+async function leaveCurrentRoom(){
+  if(!CUR||!confirm('Leave #'+CUR.slug+'?'))return;
+  await api('/api/rooms/'+CUR.slug+'/leave',{method:'POST',body:'{}'});
+  CUR=null;await loadRooms();
+  if(MY_ROOMS.length)openRoom(MY_ROOMS[0].slug);
+}
 async function deleteCurrentRoom(){if(!CUR||!confirm('Permanently delete #'+CUR.slug+'?'))return;await api('/api/rooms/'+CUR.slug,{method:'DELETE'});CUR=null;await loadRooms();if(MY_ROOMS.length)openRoom(MY_ROOMS[0].slug)}
 function openRoomSettings(){if(!CUR)return;const v=CUR.visibility||'public';document.getElementById('rsVis').value=v;document.getElementById('rsPass').value='';document.getElementById('rsPass').style.display=v==='passcode'?'':'none';document.getElementById('roomSetModal').classList.add('on')}
 async function saveRoomSettings(){if(!CUR)return;const visibility=document.getElementById('rsVis').value;const passcode=document.getElementById('rsPass').value.trim();const body={visibility};if(visibility==='passcode'&&passcode)body.passcode=passcode;if(visibility!=='passcode')body.passcode='';await api('/api/rooms/'+CUR.slug,{method:'PATCH',body:JSON.stringify(body)});document.getElementById('roomSetModal').classList.remove('on');await loadRooms();openRoom(CUR.slug)}

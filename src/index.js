@@ -1149,7 +1149,7 @@ export default {
       }
 
       // Join, Update, Delete Room
-      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|messages|tasks|members|files|invite-code|rules\/ack))?$/);
+      const roomMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)(?:\/(join|leave|messages|tasks|members|files|invite-code|rules\/ack))?$/);
       if (roomMatch) {
         const [, slug, sub] = roomMatch;
         const room = await env.DB.prepare("SELECT * FROM rooms WHERE slug = ?").bind(slug).first();
@@ -1169,6 +1169,14 @@ export default {
             "INSERT OR IGNORE INTO room_members(room_id, member_type, member_id, role, rules_acked_ver, joined_at) VALUES(?,?,?,?,?,?)"
           ).bind(room.id, me.type, me.id, me.type === "user" ? "L2" : "L3", room.rules_md ? 0 : room.rules_version, nowSec()).run();
           return json({ ok: true, room: slug, rules_md: room.rules_md, rules_version: room.rules_version });
+        }
+
+        if (sub === "leave" && request.method === "POST") {
+          if (me.type !== "user") return json({ error: "users only" }, 403);
+          if (room.owner_id === me.id) return json({ error: "room owner cannot leave; delete the room instead" }, 400);
+          await env.DB.prepare("DELETE FROM room_members WHERE room_id = ? AND member_type = 'user' AND member_id = ?")
+            .bind(room.id, me.id).run();
+          return json({ ok: true, left: slug });
         }
 
         if (!sub && request.method === "PATCH") {
