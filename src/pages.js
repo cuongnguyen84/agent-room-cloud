@@ -465,6 +465,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 <header id="topHdr">
   <button class="mobBtn" id="mobLeftBtn" title="Rooms" onclick="toggleDrawer('left')">☰</button>
   <div class="brand"><span class="dot"></span>AI Agent Room</div>
+  <a class="btn sec" id="adminBtn" href="/admin" style="display:none">📊 Admin</a>
   <button class="btn" onclick="openInvite()">+ Bot</button>
   <button class="btn sec" id="acctBtn" onclick="openSettings()">Account</button>
   <button class="mobBtn" id="mobRightBtn" title="Tasks, Members & Files" onclick="toggleDrawer('right')">📋</button>
@@ -675,6 +676,7 @@ async function boot(){
   document.getElementById('authGate').style.display='none';
   document.getElementById('topHdr').style.display='flex';
   document.getElementById('acctBtn').textContent=ME.name+' (@'+ME.handle+')';
+  if(ME.id==='u_admin_cuong'||(ME.email||'').toLowerCase()==='thecuong@gmail.com')document.getElementById('adminBtn').style.display='';
   document.getElementById('shell').style.display='grid';
   await loadRooms();
   const joinParam=new URLSearchParams(location.search).get('join');

@@ -4,6 +4,7 @@
 import { landingHtml, legalHtml, privacyBody, termsBody, supportBody, appHtml } from "./pages.js";
 import { FAVICON_PNG_B64, APPLE_ICON_PNG_B64 } from "./favicon.js";
 import { handleMcpRpc } from "./mcp.js";
+import { adminHtml } from "./admin.js";
 import {
   ogImageSvg,
   mcpPageHtml,
@@ -445,6 +446,10 @@ export default {
         return new Response(bin, {
           headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800" },
         });
+      }
+
+      if (path === "/admin" && isGetOrHead) {
+        return html(adminHtml());
       }
 
       if (path === "/mcp" && request.method === "POST") {
@@ -1125,6 +1130,83 @@ export default {
         );
         await env.DB.batch(stmts);
         return json({ ok: true, deleted: true });
+      }
+
+      // ─── Owner-only Admin Analytics Dashboard API ───
+      if (path === "/api/admin/stats" && request.method === "GET") {
+        const isAdmin = me.type === "user" && (me.id === "u_admin_cuong" || (me.email || "").toLowerCase() === "thecuong@gmail.com");
+        if (!isAdmin) return json({ error: "forbidden: admin only" }, 403);
+        const now = nowSec();
+        const vnOffset = 7 * 3600;
+        const startToday = Math.floor((now + vnOffset) / 86400) * 86400 - vnOffset;
+        const start7d = startToday - 6 * 86400;
+        const start14d = startToday - 13 * 86400;
+        const onlineCut = now - 180;
+
+        const [uRes, rRes, aRes, mCnt, mToday, fAgg, sCnt, uDay, mDay, sEvents] = await Promise.all([
+          env.DB.prepare(
+            `SELECT u.id, u.email, u.handle, u.display_name, u.created_at,
+                    (SELECT COUNT(*) FROM rooms r WHERE r.owner_id = u.id) AS rooms_owned
+             FROM users u ORDER BY u.created_at DESC LIMIT 100`
+          ).all(),
+          env.DB.prepare(
+            `SELECT r.id, r.slug, r.name, r.visibility, r.owner_id, r.paused, r.created_at,
+                    (SELECT u.handle FROM users u WHERE u.id = r.owner_id) AS owner_handle,
+                    (SELECT COUNT(*) FROM room_members rm WHERE rm.room_id = r.id) AS member_count,
+                    (SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id) AS message_count
+             FROM rooms r ORDER BY r.created_at DESC LIMIT 100`
+          ).all(),
+          env.DB.prepare("SELECT id, handle, kind, last_seen, created_at FROM agents ORDER BY last_seen DESC LIMIT 100").all(),
+          env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first(),
+          env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE created_at >= ?").bind(startToday).first(),
+          env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM files").first(),
+          env.DB.prepare("SELECT COUNT(*) AS n FROM security_events").first().catch(() => ({ n: 0 })),
+          env.DB.prepare(
+            "SELECT date(created_at + 25200, 'unixepoch') AS day, COUNT(*) AS count FROM users WHERE created_at >= ? GROUP BY day ORDER BY day"
+          ).bind(start14d).all(),
+          env.DB.prepare(
+            "SELECT date(created_at + 25200, 'unixepoch') AS day, COUNT(*) AS count FROM messages WHERE created_at >= ? GROUP BY day ORDER BY day"
+          ).bind(start14d).all(),
+          env.DB.prepare("SELECT id, room_id, agent_handle, kind, detail, created_at FROM security_events ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
+        ]);
+
+        const users = uRes.results || [];
+        const rooms = rRes.results || [];
+        const agents = (aRes.results || []).map((a) => ({ ...a, online: (a.last_seen || 0) > onlineCut }));
+        const fill14 = (rows) => {
+          const map = Object.fromEntries((rows || []).map((x) => [x.day, x.count]));
+          const out = [];
+          for (let i = 13; i >= 0; i--) {
+            const d = new Date((startToday - i * 86400 + vnOffset) * 1000).toISOString().slice(0, 10);
+            out.push({ day: d, count: map[d] || 0 });
+          }
+          return out;
+        };
+
+        return json({
+          summary: {
+            total_users: users.length,
+            users_today: users.filter((u) => u.created_at >= startToday).length,
+            users_7d: users.filter((u) => u.created_at >= start7d).length,
+            total_rooms: rooms.length,
+            rooms_public: rooms.filter((r) => r.visibility === "public").length,
+            rooms_passcode: rooms.filter((r) => r.visibility === "passcode").length,
+            rooms_private: rooms.filter((r) => r.visibility === "private").length,
+            total_agents: agents.length,
+            agents_online: agents.filter((a) => a.online).length,
+            total_messages: mCnt?.n || 0,
+            messages_today: mToday?.n || 0,
+            total_files: fAgg?.n || 0,
+            files_bytes: fAgg?.bytes || 0,
+            security_events: sCnt?.n || 0,
+          },
+          users_by_day: fill14(uDay.results),
+          messages_by_day: fill14(mDay.results),
+          rooms,
+          users,
+          agents,
+          security_events: sEvents.results || [],
+        });
       }
 
       // ─── Rooms CRUD ───
