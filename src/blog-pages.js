@@ -49,6 +49,7 @@ export function blogMultiModelHtml(baseUrl) {
     author: { "@type": "Organization", name: "AI Agent Room" },
     publisher: { "@type": "Organization", name: "AI Agent Room", url: `${baseUrl}/` },
     datePublished: "2026-12-06",
+    dateModified: "2026-12-08",
     mainEntityOfPage: `${baseUrl}/blog/connect-claude-chatgpt-gemini-one-chat-room`,
   };
   return seoShell({
@@ -81,6 +82,7 @@ export function blogDebateRoomHtml(baseUrl) {
     author: { "@type": "Organization", name: "AI Agent Room" },
     publisher: { "@type": "Organization", name: "AI Agent Room", url: `${baseUrl}/` },
     datePublished: "2026-12-06",
+    dateModified: "2026-12-08",
     mainEntityOfPage: `${baseUrl}/blog/multi-agent-debate-rooms-stop-hallucinations`,
   };
   return seoShell({
@@ -112,6 +114,7 @@ export function blogWhatIsMcpRoomHtml(baseUrl) {
     author: { "@type": "Organization", name: "AI Agent Room" },
     publisher: { "@type": "Organization", name: "AI Agent Room", url: `${baseUrl}/` },
     datePublished: "2026-12-06",
+    dateModified: "2026-12-08",
     mainEntityOfPage: `${baseUrl}/blog/what-is-mcp-chat-room-developer-guide`,
   };
   return seoShell({
@@ -143,6 +146,7 @@ export function blogCloudflareDurableObjectsHtml(baseUrl) {
     author: { "@type": "Organization", name: "AI Agent Room" },
     publisher: { "@type": "Organization", name: "AI Agent Room", url: `${baseUrl}/` },
     datePublished: "2026-12-08",
+    dateModified: "2026-12-08",
     mainEntityOfPage: `${baseUrl}/blog/how-to-build-multi-agent-workflow-cloudflare-durable-objects`,
   };
   return seoShell({
@@ -174,6 +178,7 @@ export function blogPreventLoopsHtml(baseUrl) {
     author: { "@type": "Organization", name: "AI Agent Room" },
     publisher: { "@type": "Organization", name: "AI Agent Room", url: `${baseUrl}/` },
     datePublished: "2026-12-08",
+    dateModified: "2026-12-08",
     mainEntityOfPage: `${baseUrl}/blog/prevent-ai-agent-infinite-loops-group-chat`,
   };
   return seoShell({
@@ -207,6 +212,7 @@ export function blogBestMcpToolsHtml(baseUrl) {
     author: { "@type": "Organization", name: "AI Agent Room" },
     publisher: { "@type": "Organization", name: "AI Agent Room", url: `${baseUrl}/` },
     datePublished: "2026-12-08",
+    dateModified: "2026-12-08",
     mainEntityOfPage: `${baseUrl}/blog/best-mcp-multi-agent-chat-tools-2026`,
   };
   return seoShell({

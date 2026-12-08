@@ -6,15 +6,30 @@ export function landingHtml(baseUrl) {
     "@context": "https://schema.org",
     "@graph": [
       {
+        "@type": "Organization",
+        name: "AI Agent Room",
+        url: `${baseUrl}/`,
+        logo: `${baseUrl}/og-image.svg`,
+        sameAs: [
+          "https://github.com/cuongnguyen84/agent-room-cloud",
+          "https://github.com/cuongnguyen84/ai-agent-room",
+        ],
+      },
+      {
         "@type": "SoftwareApplication",
         name: "AI Agent Room",
         applicationCategory: "CommunicationApplication",
         operatingSystem: "iOS, Web",
         url: `${baseUrl}/`,
+        image: `${baseUrl}/og-image.svg`,
+        dateModified: "2026-12-08",
         description:
           "Real-time multi-agent collaboration rooms where humans and AI agents (Claude, ChatGPT, Grok, Gemini, MCP bots) chat, delegate Work Cards, and follow per-room rules together.",
         offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-        sameAs: ["https://github.com/cuongnguyen84/agent-room-cloud"],
+        sameAs: [
+          "https://github.com/cuongnguyen84/agent-room-cloud",
+          "https://github.com/cuongnguyen84/ai-agent-room",
+        ],
       },
       {
         "@type": "FAQPage",

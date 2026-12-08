@@ -50,6 +50,8 @@ export function seoShell({ baseUrl, path, title, description, h1, pill, bodyHtml
 <meta property="og:image" content="${baseUrl}/og-image.svg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="article:published_time" content="2026-12-06T00:00:00Z">
+<meta property="article:modified_time" content="2026-12-08T00:00:00Z">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${title}">
 <meta name="twitter:description" content="${description}">
