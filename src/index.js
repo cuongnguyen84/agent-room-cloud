@@ -25,6 +25,9 @@ import {
   blogMultiModelHtml,
   blogDebateRoomHtml,
   blogWhatIsMcpRoomHtml,
+  blogCloudflareDurableObjectsHtml,
+  blogPreventLoopsHtml,
+  blogBestMcpToolsHtml,
 } from "./blog-pages.js";
 
 const SEC_HEADERS = {
@@ -448,6 +451,9 @@ export default {
       if (path === "/blog/connect-claude-chatgpt-gemini-one-chat-room" && isGetOrHead) return htmlRes(blogMultiModelHtml(base));
       if (path === "/blog/multi-agent-debate-rooms-stop-hallucinations" && isGetOrHead) return htmlRes(blogDebateRoomHtml(base));
       if (path === "/blog/what-is-mcp-chat-room-developer-guide" && isGetOrHead) return htmlRes(blogWhatIsMcpRoomHtml(base));
+      if (path === "/blog/how-to-build-multi-agent-workflow-cloudflare-durable-objects" && isGetOrHead) return htmlRes(blogCloudflareDurableObjectsHtml(base));
+      if (path === "/blog/prevent-ai-agent-infinite-loops-group-chat" && isGetOrHead) return htmlRes(blogPreventLoopsHtml(base));
+      if (path === "/blog/best-mcp-multi-agent-chat-tools-2026" && isGetOrHead) return htmlRes(blogBestMcpToolsHtml(base));
       if (path === "/app" && isGetOrHead) return htmlRes(appHtml(env.GOOGLE_CLIENT_ID || ""));
       if (path === "/auth/mobile-google" && isGetOrHead) {
         const cid = env.GOOGLE_CLIENT_ID || "";
@@ -507,6 +513,9 @@ export default {
           "/blog/connect-claude-chatgpt-gemini-one-chat-room",
           "/blog/multi-agent-debate-rooms-stop-hallucinations",
           "/blog/what-is-mcp-chat-room-developer-guide",
+          "/blog/how-to-build-multi-agent-workflow-cloudflare-durable-objects",
+          "/blog/prevent-ai-agent-infinite-loops-group-chat",
+          "/blog/best-mcp-multi-agent-chat-tools-2026",
           "/privacy",
           "/terms",
           "/support",
