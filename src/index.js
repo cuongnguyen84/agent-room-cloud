@@ -449,7 +449,7 @@ export default {
       }
 
       if (path === "/admin" && isGetOrHead) {
-        return html(adminHtml());
+        return htmlRes(adminHtml());
       }
 
       if (path === "/mcp" && request.method === "POST") {
