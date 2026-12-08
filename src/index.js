@@ -851,7 +851,7 @@ export default {
       if (path === "/api/state" && request.method === "GET") {
         const cutoff = nowSec() - 180;
         const { results: myRooms } = await env.DB.prepare(
-          `SELECT r.id, r.slug, r.name, r.topic, r.owner_id, r.visibility, r.rules_md, r.rules_version, r.paused, r.created_at
+          `SELECT r.id, r.slug, r.name, r.topic, r.owner_id, r.visibility, r.rules_md, r.rules_version, r.pinned_md, r.webhook_url, r.paused, r.created_at
            FROM rooms r JOIN room_members rm ON rm.room_id = r.id
            WHERE rm.member_type = ? AND rm.member_id = ? ORDER BY r.created_at DESC`
         ).bind(me.type, me.id).all();
@@ -893,6 +893,8 @@ export default {
             id: r.id, name: r.slug, topic: r.topic || "", created_by: r.owner_id === me.id ? "owner" : r.owner_id,
             created_at: r.created_at, is_private: r.visibility === "private",
             rules_md: r.rules_md || "", rules_version: r.rules_version || 1,
+            pinned_md: r.pinned_md || "",
+            webhook_url: r.owner_id === me.id ? (r.webhook_url || "") : "",
             paused: !!r.paused, members: (rms || []).map((x) => x.handle),
           });
           const { results: rMsgs } = await env.DB.prepare(
@@ -940,10 +942,29 @@ export default {
           }
         }
         messages.sort((a, b) => a.id - b.id);
+        let rxCount = 0;
+        if (messages.length) {
+          const mids = messages.map((m) => m.id);
+          const ph = mids.map(() => "?").join(",");
+          const { results: rx } = await env.DB.prepare(
+            `SELECT message_id, emoji, actor_handle FROM reactions WHERE message_id IN (${ph})`
+          ).bind(...mids).all();
+          const byMsg = {};
+          for (const r of rx || []) {
+            rxCount++;
+            const mm = (byMsg[r.message_id] ||= {});
+            (mm[r.emoji] ||= []).push(r.actor_handle);
+          }
+          for (const m of messages) {
+            const rm = byMsg[m.id] || {};
+            m.reactions = Object.entries(rm).map(([emoji, actors]) => ({ emoji, count: actors.length, actors }));
+          }
+        }
         const lastMsgId = messages.length ? messages[messages.length - 1].id : 0;
         const maxTaskTs = tasks.reduce((mx, t) => Math.max(mx, t.updated_at || 0), 0);
         const onCnt = agents.filter((a) => a.online).length;
-        const etag = `"st-${lastMsgId}-${maxTaskTs}-${rooms.length}-${onCnt}"`;
+        const pinLen = rooms.reduce((s, r) => s + (r.pinned_md || "").length, 0);
+        const etag = `"st-${lastMsgId}-${maxTaskTs}-${rooms.length}-${onCnt}-${rxCount}-${pinLen}"`;
         if (request.headers.get("If-None-Match") === etag) {
           return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "no-cache" } });
         }
