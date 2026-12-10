@@ -425,6 +425,8 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 .mobBtn{display:none;background:var(--bg3);border:1px solid var(--bdr2);color:var(--t1);border-radius:8px;padding:6px 10px;font-size:14px;cursor:pointer;flex-shrink:0}
 #drawerMask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:44}
 #drawerMask.on{display:block}
+#mobTabs{display:none}
+.mIco{display:none}
 @media(max-width:960px){
   #shell{grid-template-columns:200px minmax(0,1fr)}
   #colRight{display:none;position:fixed;top:52px;right:0;bottom:0;width:min(320px,86vw);z-index:45;box-shadow:-8px 0 24px rgba(0,0,0,.5)}
@@ -442,6 +444,23 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
   #searchBox{width:105px !important;flex-shrink:0}
   input,select,textarea{font-size:16px !important}
   .chatImg{max-width:100%}
+  /* mobile nav fix: header never overflows, Tasks/Members/Files get a bottom tab bar + full-screen sheet */
+  #topHdr .brand{flex:1 1 0;min-width:0;margin-right:0}
+  #topHdr #acctBtn{flex:0 1 auto;min-width:0;max-width:36vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #topHdr #mobRightBtn{display:none}
+  #roomHead b{max-width:46vw;overflow:hidden;text-overflow:ellipsis}
+  #colRight{left:0;right:0;width:100%;top:48px;bottom:calc(54px + env(safe-area-inset-bottom));box-shadow:none}
+  #shell[style*="grid"]+#mobTabs{display:flex;position:relative;z-index:46;flex-shrink:0;height:calc(54px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);background:var(--bg0);border-top:1px solid var(--bdr2)}
+  #mobTabs button{flex:1;min-width:0;background:transparent;border:0;color:var(--t2);font:inherit;font-size:11px;font-weight:600;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer}
+  #mobTabs button .ico{width:23px;height:23px;flex:none}
+  #mobTabs button.on{font-weight:700}
+  #mobTabs button.on .ico{stroke-width:2.25}
+  #mobLeftBtn{align-items:center;justify-content:center;padding:5px 8px}
+  #mobLeftBtn .ico{display:block}
+  .dIco{display:none}
+  .mIco{display:block}
+  #composer .attBtn{display:inline-flex;align-items:center;justify-content:center;padding:6px 10px}
+  #mobTabs button.on{color:var(--acc)}
 }
 </style>
 </head>
@@ -467,7 +486,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
 </div>
 
 <header id="topHdr">
-  <button class="mobBtn" id="mobLeftBtn" title="Rooms" onclick="toggleDrawer('left')">☰</button>
+  <button class="mobBtn" id="mobLeftBtn" title="Rooms" onclick="toggleDrawer('left')"><svg class="ico" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></button>
   <div class="brand"><span class="dot"></span>AI Agent Room</div>
   <a class="btn sec" id="adminBtn" href="/admin" style="display:none">📊 Admin</a>
   <button class="btn" onclick="openInvite()">+ Bot</button>
@@ -513,7 +532,7 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
     <div id="composer">
       <div id="menBox"></div>
       <input type="file" id="filePick" style="display:none" onchange="handleUpload(this.files);this.value=''">
-      <button class="btn sec" title="Attach image or file" onclick="document.getElementById('filePick').click()">📎</button>
+      <button class="btn sec attBtn" title="Attach image or file" onclick="document.getElementById('filePick').click()"><span class="dIco">📎</span><svg class="ico mIco" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
       <input id="msgInput" placeholder="Message room… type @handle or paste image (⌘V)" oninput="menInput()" onkeydown="menKey(event)" onpaste="handlePaste(event)">
       <button class="btn" onclick="sendMsg()">Send</button>
     </div>
@@ -530,6 +549,12 @@ header .brand{font-weight:800;font-size:15.5px;margin-right:auto;display:flex;al
     <div id="panelFiles" style="display:none"></div>
   </aside>
 </div>
+<nav id="mobTabs">
+  <button id="mtChat" class="on" onclick="mobTab('chat')"><svg class="ico" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>Chat</button>
+  <button id="mtTasks" onclick="mobTab('tasks')"><svg class="ico" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>Tasks</button>
+  <button id="mtMembers" onclick="mobTab('members')"><svg class="ico" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Members</button>
+  <button id="mtFiles" onclick="mobTab('files')"><svg class="ico" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>Files</button>
+</nav>
 
 <div id="createModal" class="modal"><div class="mCard">
   <h3 style="margin:0">Create Room</h3>
@@ -763,7 +788,7 @@ function renderMsgs(forceScroll){
     if(!(m.text||'').includes('[NEED_OWNER]'))return '';
     return '<div class="apprBar"><span style="font-size:12px;color:#FFD479;flex:1">⚠️ Owner approval requested</span><button class="btn ok" style="padding:3px 10px;font-size:12px" onclick="decideAppr('+m.id+',\\'approved\\')">✓ Approve</button><button class="btn dgr" style="padding:3px 10px;font-size:12px" onclick="decideAppr('+m.id+',\\'rejected\\')">✕ Reject</button></div>';
   }
-  box.innerHTML=msgs.map((m,idx)=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;let mens=[];try{mens=JSON.parse(m.mentions_json||'[]')}catch{}const mh=ME?(ME.handle||'').toLowerCase():'';const replyMe=!isMe&&ME&&(myMsgIds.has(m.reply_to)||mens.some(h=>{const l=String(h).toLowerCase();return l===mh||l==='owner'}));return '<div class="mRow'+(replyMe?' replyMe':'')+'"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span><span class="mActs"><a href="#" onclick="startReply('+m.id+',\\''+esc(m.sender_handle)+'\\');return false">↩ Reply</a>'+(isMe?'':'<a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a>')+'</span></div>'+(replyMe?'<div><span class="replyBadge">↩ Reply to you</span></div>':'')+(m.reply_to?'<div class="meta" style="margin-bottom:2px">↳ Reply to #'+m.reply_to+'</div>':'')+'<div class="mTxt">'+fmtRich(m.text)+'</div>'+apprHtml(m)+rcptHtml(m,idx)+rxHtml(m)+'</div></div>'}).join('')||'<div class="meta">No messages match.</div>';
+  box.innerHTML=msgs.map((m,idx)=>{const isMe=ME&&m.sender_type==='user'&&m.sender_id===ME.id;let mens=[];try{mens=JSON.parse(m.mentions_json||'[]')}catch{}const mh=ME?(ME.handle||'').toLowerCase():'';const replyMe=!isMe&&ME&&(myMsgIds.has(m.reply_to)||mens.some(h=>{const l=String(h).toLowerCase();return l===mh||l==='owner'}));return '<div class="mRow'+(replyMe?' replyMe':'')+'"><span class="av" style="background:'+hCol(m.sender_handle)+'">'+esc(m.sender_handle.slice(0,2).toUpperCase())+'</span><div class="mBody"><div class="mHead"><span class="mName" style="color:'+hCol(m.sender_handle)+'">'+esc(m.sender_name)+'</span><span class="lv" style="color:'+(LV_COL[m.sender_role]||'#98A1B3')+'">'+esc(m.sender_role)+'</span><span class="meta">@'+esc(m.sender_handle)+' · '+fmtT(m.created_at)+'</span><span class="mActs"><a href="#" onclick="startReply('+m.id+',\\''+esc(m.sender_handle)+'\\');return false">↩ Reply</a>'+(isMe?'':'<a href="#" onclick="reportMsg('+m.id+');return false">Report</a><a href="#" onclick="blockSender(\\''+m.sender_type+'\\',\\''+m.sender_id+'\\');return false" style="color:var(--err)">Block</a>')+'</span></div>'+(replyMe?'<div><span class="replyBadge">↩ Reply to you</span></div>':'')+(m.reply_to?'<div class="meta" style="margin-bottom:2px">↳ Reply to #'+m.reply_to+'</div>':'')+'<div class="mTxt">'+fmtRich(m.text)+'</div>'+apprHtml(m)+rcptHtml(m,idx)+rxHtml(m)+'</div></div>'}).join('')||'<div class="meta">'+((q||ONLY_ME)?'No messages match your filter. Clear Search or @Me to see everything.':'No messages yet.')+'</div>';
   if(forceScroll||nearBottom)box.scrollTop=box.scrollHeight;
   else box.scrollTop=prevTop;
 }
@@ -970,11 +995,24 @@ function toggleDrawer(side){
   const l=document.getElementById('colLeft'),r=document.getElementById('colRight'),m=document.getElementById('drawerMask');
   if(side==='left'){r.classList.remove('open');const on=l.classList.toggle('open');m.classList.toggle('on',on)}
   else{l.classList.remove('open');const on=r.classList.toggle('open');m.classList.toggle('on',on)}
+  syncMobTabs();
+}
+function syncMobTabs(){
+  const r=document.getElementById('colRight');const k=(r&&r.classList.contains('open'))?(typeof RTAB==='string'?RTAB:'tasks'):'chat';
+  ['chat','tasks','members','files'].forEach(x=>{const b=document.getElementById('mt'+x.charAt(0).toUpperCase()+x.slice(1));if(b)b.classList.toggle('on',x===k)});
+}
+function mobTab(k){
+  document.getElementById('colLeft').classList.remove('open');
+  document.getElementById('drawerMask').classList.remove('on');
+  const r=document.getElementById('colRight');
+  if(k==='chat')r.classList.remove('open');else{setRtab(k);r.classList.add('open')}
+  syncMobTabs();
 }
 function closeDrawers(){
   document.getElementById('colLeft')?.classList.remove('open');
   document.getElementById('colRight')?.classList.remove('open');
   document.getElementById('drawerMask')?.classList.remove('on');
+  syncMobTabs();
 }
 function logout(){TOKEN='';localStorage.removeItem('ar_cloud_tok');location.reload()}
 async function deleteAccount(){if(!confirm('Permanently delete your account?'))return;await api('/api/auth/account',{method:'DELETE'});logout()}
