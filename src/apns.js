@@ -137,3 +137,49 @@ export async function verifyAppleIdentityToken(idToken, expectedAud = "net.thepi
   if (!ok) throw new Error("Invalid Apple token signature");
   return { sub: claims.sub, email: claims.email || null };
 }
+
+// ─── Sign in with Apple: client secret, code exchange and token revocation ───
+// Needs a Sign in with Apple key (.p8) from developer.apple.com with the "Sign in with Apple" capability:
+//   SIWA_KEY_ID, SIWA_PRIVATE_KEY (secrets); team = SIWA_TEAM_ID || APNS_TEAM_ID; client_id = APPLE_BUNDLE_ID || bundle id.
+export function siwaConfigured(env) {
+  return !!(env.SIWA_KEY_ID && env.SIWA_PRIVATE_KEY && (env.SIWA_TEAM_ID || env.APNS_TEAM_ID));
+}
+
+async function siwaClientSecret(env) {
+  const now = Math.floor(Date.now() / 1000);
+  const clientId = env.APPLE_BUNDLE_ID || "net.thepicklehub.agentroom";
+  const header = b64url(new TextEncoder().encode(JSON.stringify({ alg: "ES256", kid: env.SIWA_KEY_ID })));
+  const claims = b64url(new TextEncoder().encode(JSON.stringify({
+    iss: env.SIWA_TEAM_ID || env.APNS_TEAM_ID, iat: now, exp: now + 3600, aud: "https://appleid.apple.com", sub: clientId,
+  })));
+  const input = `${header}.${claims}`;
+  const key = await crypto.subtle.importKey("pkcs8", pemToArrayBuffer(env.SIWA_PRIVATE_KEY), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(input));
+  return { clientId, secret: `${input}.${b64url(sig)}` };
+}
+
+/** Exchanges a one-time authorization_code for a refresh_token. Returns null when not configured or on failure. */
+export async function exchangeAppleCode(env, code) {
+  if (!siwaConfigured(env) || !code) return null;
+  const { clientId, secret } = await siwaClientSecret(env);
+  const r = await fetch("https://appleid.apple.com/auth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: clientId, client_secret: secret, code: String(code), grant_type: "authorization_code" }),
+  });
+  if (!r.ok) return null;
+  const d = await r.json().catch(() => ({}));
+  return d.refresh_token ? { token: d.refresh_token, hint: "refresh_token" } : d.access_token ? { token: d.access_token, hint: "access_token" } : null;
+}
+
+/** POST https://appleid.apple.com/auth/revoke. Returns true on HTTP 200. */
+export async function revokeAppleToken(env, token, hint = "refresh_token") {
+  if (!siwaConfigured(env) || !token) return false;
+  const { clientId, secret } = await siwaClientSecret(env);
+  const r = await fetch("https://appleid.apple.com/auth/revoke", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: clientId, client_secret: secret, token: String(token), token_type_hint: hint }),
+  });
+  return r.ok;
+}

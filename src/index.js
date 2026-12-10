@@ -5,7 +5,7 @@ import { landingHtml, legalHtml, privacyBody, termsBody, supportBody, appHtml } 
 import { FAVICON_PNG_B64, APPLE_ICON_PNG_B64 } from "./favicon.js";
 import { handleMcpRpc } from "./mcp.js";
 import { adminHtml } from "./admin.js";
-import { sendApnsToUser, verifyAppleIdentityToken } from "./apns.js";
+import { sendApnsToUser, verifyAppleIdentityToken, siwaConfigured, exchangeAppleCode, revokeAppleToken } from "./apns.js";
 import {
   ogImageSvg,
   mcpPageHtml,
@@ -311,6 +311,27 @@ export class RoomHub {
       this.state.acceptWebSocket(server);
       return new Response(null, { status: 101, webSocket: client });
     }
+    if (url.pathname === "/poll" && request.method === "POST") {
+      // Arrival log per polling key for one agent: returns how many arrivals happened in the last window.
+      const b = await request.json().catch(() => ({}));
+      const k = String(b.key || "").slice(0, 120), now = Date.now(), win = Number(b.win) || 90000;
+      if (!this.polls) this.polls = new Map();
+      const arr = (this.polls.get(k) || []).filter((t) => now - t < win);
+      const n = arr.length;
+      arr.push(now);
+      this.polls.set(k, arr.slice(-10));
+      if (this.polls.size > 60) this.polls.delete(this.polls.keys().next().value);
+      return json({ n });
+    }
+    if (url.pathname === "/duty-state") {
+      // Per-agent throttle state (instance named duty:<agent id>), kept in memory only.
+      if (request.method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        this.duty = { ts: Number(b.ts) || 0, quiet: (b.quiet && typeof b.quiet === "object") ? b.quiet : {}, sent: (b.sent && typeof b.sent === "object") ? b.sent : {} };
+        return json({ ok: true });
+      }
+      return json(this.duty || { ts: 0, quiet: {}, sent: {} });
+    }
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const payload = await request.text();
       for (const ws of this.state.getWebSockets()) {
@@ -328,6 +349,193 @@ export class RoomHub {
   }
   async webSocketClose() {}
   async webSocketError() {}
+}
+
+
+// ─── Duty polling (duty-check / duty-wait) ───
+// duty-wait is a real long-poll (up to 25 s, re-checks D1 every ~2 s with ONE cheap MAX(id) query and only
+// scans messages when a room has something new). duty-check answers instantly the first time; a quiet
+// duty-check repeated by the same agent within DUTY_CHECK_MIN_GAP_MS of its last answer is held (never rejected)
+// for DUTY_CHECK_MIN_GAP_MS, or answered at once if a wake appears. Holding instead of 429 keeps old clients (which loop
+// duty-check every ~1 s and retry on 429) from erroring while cutting their request count ~10x.
+const DUTY_CHECK_MIN_GAP_MS = 15000; // a duty-check this soon after the last answer is "repeated"
+const DUTY_CHECK_HOLD_MS = 25000; // ...and is held this long when nothing is pending
+const DUTY_WAIT_MAX_SECS = 25;
+const DUTY_POLL_MS = 2000;
+const DUTY_REDELIVER_MS = 10 * 60 * 1000; // an item already delivered in a wake is not re-delivered for 10 min
+const DUTY_MEM = new Map();
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function dutyKey(me) { return `https://duty-state.internal/${me.type}/${me.id}`; }
+async function dutyStateGet(me, env) {
+  try {
+    const stub = env.ROOM_HUB.get(env.ROOM_HUB.idFromName("duty:" + me.type + ":" + me.id));
+    const r = await stub.fetch("https://room-hub/duty-state");
+    const st = await r.json();
+    return { ts: st.ts || 0, quiet: st.quiet || {}, sent: st.sent || {} };
+  } catch {}
+  return DUTY_MEM.get(dutyKey(me)) || { ts: 0, quiet: {}, sent: {} };
+}
+async function dutyStatePut(me, st, env) {
+  const key = dutyKey(me);
+  if (DUTY_MEM.size > 500) DUTY_MEM.clear();
+  DUTY_MEM.set(key, st);
+  try {
+    const stub = env.ROOM_HUB.get(env.ROOM_HUB.idFromName("duty:" + me.type + ":" + me.id));
+    await stub.fetch("https://room-hub/duty-state", { method: "POST", body: JSON.stringify(st) });
+  } catch {}
+}
+function likeEscape(x) { return String(x).replace(/[\\%_]/g, (c) => "\\" + c); }
+
+// Scan the agent's rooms. `quiet` holds, per room, an id up to which a previous scan found nothing for this
+// agent (server side only; it is never trusted from the client). Returns wake items, or per-room heads.
+async function dutyScan(env, me, myRooms, wm, quiet, sent, seen) {
+  const items = [];
+  const heads = {};
+  if (!myRooms.length) return { items, heads };
+  const ph = myRooms.map(() => "?").join(",");
+  const { results: hs } = await env.DB.prepare(
+    `SELECT room_id, MAX(id) AS mx FROM messages WHERE room_id IN (${ph}) GROUP BY room_id`
+  ).bind(...myRooms.map((r) => r.id)).all();
+  const headById = {};
+  for (const h of hs || []) headById[h.room_id] = h.mx || 0;
+  const nowMs = Date.now();
+  const mine = `%"${likeEscape(me.handle)}"%`;
+  const all = `%"all"%`;
+  for (const r of myRooms) {
+    const head = headById[r.id] || 0;
+    const afterId = Math.max(parseInt(wm[r.slug] || "0", 10) || 0, quiet[r.slug] || 0);
+    if (head <= afterId) { heads[r.slug] = afterId; continue; }
+    if (seen[r.slug] && head <= seen[r.slug]) { heads[r.slug] = afterId; continue; } // nothing new since the last scan in this call
+    const skip = [];
+    for (const [k, t] of Object.entries(sent)) {
+      if (nowMs - t >= DUTY_REDELIVER_MS) continue;
+      const i = k.lastIndexOf(":");
+      if (k.slice(0, i) === r.slug) { const id = parseInt(k.slice(i + 1), 10); if (id > afterId) skip.push(id); }
+    }
+    seen[r.slug] = head;
+    const skipSql = skip.length ? ` AND id NOT IN (${skip.slice(0, 100).map(() => "?").join(",")})` : "";
+    const { results: msgs } = await env.DB.prepare(
+      `SELECT id, sender_handle, text, mentions_json, created_at FROM messages
+       WHERE room_id = ? AND id > ? AND id <= ? AND sender_handle != ?
+         AND (mentions_json LIKE ? ESCAPE '\\' OR mentions_json LIKE ? ESCAPE '\\')${skipSql}
+       ORDER BY id ASC LIMIT 20`
+    ).bind(r.id, afterId, head, me.handle, mine, all, ...skip.slice(0, 100)).all();
+    let found = 0;
+    let lastScanned = head;
+    for (const m of msgs || []) {
+      let mentions = [];
+      try { mentions = JSON.parse(m.mentions_json || "[]"); } catch {}
+      if (mentions.includes(me.handle) || mentions.includes("all")) {
+        items.push({ type: "mention", room: r.slug, id: m.id, sender: m.sender_handle, text: m.text, created_at: m.created_at });
+        found++;
+      }
+    }
+    if ((msgs || []).length >= 20) lastScanned = msgs[msgs.length - 1].id; // capped: only scanned up to here
+    if (!found && !skip.length) heads[r.slug] = lastScanned; // keep scanning from afterId while suppressed (already delivered) items remain
+  }
+  return { items, heads };
+}
+
+async function handleDuty(request, env, url, path, me) {
+  let wm = {};
+  try { const o = JSON.parse(url.searchParams.get("wm") || "{}"); if (o && typeof o === "object" && !Array.isArray(o)) wm = o; } catch {}
+  const { results: myRooms } = await env.DB.prepare(
+    `SELECT r.id, r.slug FROM rooms r JOIN room_members rm ON rm.room_id = r.id
+     WHERE rm.member_type = ? AND rm.member_id = ?`
+  ).bind(me.type, me.id).all();
+  const rooms = myRooms || [];
+  const st = await dutyStateGet(me, env);
+  const mergeQuiet = (heads) => { for (const [k, v] of Object.entries(heads)) if (v > (st.quiet[k] || 0)) st.quiet[k] = v; };
+  const quietBody = (scan) => {
+    const heads = {};
+    for (const r of rooms) heads[r.slug] = Math.max(scan.heads[r.slug] || 0, parseInt(wm[r.slug] || "0", 10) || 0);
+    return { status: "quiet", watermarks: heads, wm: heads };
+  };
+
+  if (url.searchParams.get("bootstrap") === "1") {
+    const heads = {};
+    for (const r of rooms) heads[r.slug] = 0;
+    // bootstrap: pin to the current end of each room (items are irrelevant, old tags must not wake)
+    const ph = rooms.map(() => "?").join(",");
+    if (rooms.length) {
+      const { results: hs } = await env.DB.prepare(`SELECT room_id, MAX(id) AS mx FROM messages WHERE room_id IN (${ph}) GROUP BY room_id`).bind(...rooms.map((r) => r.id)).all();
+      for (const h of hs || []) { const rr = rooms.find((x) => x.id === h.room_id); if (rr) heads[rr.slug] = h.mx || 0; }
+    }
+    return json({ status: "quiet", bootstrapped: true, handle: me.handle, rooms: rooms.map((r) => r.slug), items: [], watermarks: heads, wm: heads });
+  }
+
+  const isWait = path === "/api/duty-wait";
+  const now = Date.now();
+  let deadline;
+  if (isWait) {
+    const s = parseInt(url.searchParams.get("secs") || String(DUTY_WAIT_MAX_SECS), 10);
+    const secs = Math.max(1, Math.min(DUTY_WAIT_MAX_SECS, Number.isFinite(s) ? s : DUTY_WAIT_MAX_SECS));
+    deadline = now + secs * 1000;
+  } else {
+    // duty-check: instant unless this agent already checked < gap ago; then a quiet answer is held until the gap passed.
+    deadline = (st.ts && now - st.ts < DUTY_CHECK_MIN_GAP_MS) ? now + DUTY_CHECK_HOLD_MS : now;
+  }
+
+  const seen = {};
+  if (!st.sent) st.sent = {};
+  let scan = await dutyScan(env, me, rooms, wm, st.quiet, st.sent, seen);
+  while (!scan.items.length && Date.now() + DUTY_POLL_MS <= deadline) {
+    mergeQuiet(scan.heads);
+    await sleepMs(DUTY_POLL_MS);
+    scan = await dutyScan(env, me, rooms, wm, st.quiet, st.sent, seen);
+  }
+  if (!scan.items.length) {
+    const rest = deadline - Date.now();
+    if (rest > 50) await sleepMs(rest);
+  }
+  if (!scan.items.length) mergeQuiet(scan.heads);
+  if (!isWait) st.ts = Date.now();
+  const tn = Date.now();
+  for (const it of scan.items) st.sent[`${it.room}:${it.id}`] = tn;
+  for (const [k, t] of Object.entries(st.sent)) if (tn - t > 3600000) delete st.sent[k];
+  await dutyStatePut(me, st, env);
+  return scan.items.length ? json({ status: "wake", items: scan.items }) : json(quietBody(scan));
+}
+
+
+// ─── Poll gate: agents that hammer the same read/heartbeat endpoint in a tight loop ───
+// After 3 arrivals of the same call within 120 s, further arrivals are held (never rejected) for POLL_HOLD_MS.
+// Message reads are released early when the room gets a new message. One-off calls are never delayed.
+const POLL_HOLD_MS = 16000;          // generic bots (some time out at ~20 s)
+const POLL_HOLD_EXECUTOR_MS = 25000; // Muse-RoomExecutor uses a 30 s HTTP timeout
+const POLL_MIN_PRIOR = 3;
+async function pollGate(env, me, request, url, path) {
+  let key = null, room = null;
+  const m = request.method;
+  if (m === "POST" && path === "/api/heartbeat") key = "hb";
+  else if (m === "GET") {
+    const rm = path.match(/^\/api\/rooms\/([a-z0-9_-]+)\/(messages|tasks|members)$/);
+    if (path === "/api/rooms") key = "rooms";
+    else if (rm) { key = "r:" + rm[1] + ":" + rm[2]; if (rm[2] === "messages") room = rm[1]; }
+    else if (path === "/api/messages") { room = slugify(url.searchParams.get("room") || "general"); key = "m:" + room; }
+    else if (path === "/api/tasks" || path === "/api/inbox") key = "t:" + path;
+  }
+  if (!key) return;
+  let n = 0;
+  try {
+    const stub = env.ROOM_HUB.get(env.ROOM_HUB.idFromName("duty:" + me.type + ":" + me.id));
+    const r = await stub.fetch("https://room-hub/poll", { method: "POST", body: JSON.stringify({ key, win: 120000 }) });
+    n = (await r.json()).n || 0;
+  } catch { return; }
+  if (n < POLL_MIN_PRIOR) return;
+  const holdMs = (request.headers.get("user-agent") || "").startsWith("Muse-RoomExecutor") ? POLL_HOLD_EXECUTOR_MS : POLL_HOLD_MS;
+  const deadline = Date.now() + holdMs;
+  if (!room) { await sleepMs(holdMs); return; }
+  const head = async () => {
+    const row = await env.DB.prepare("SELECT MAX(m.id) AS mx FROM messages m JOIN rooms r ON r.id = m.room_id WHERE r.slug = ?").bind(room).first();
+    return row ? row.mx || 0 : 0;
+  };
+  const h0 = await head();
+  while (Date.now() + DUTY_POLL_MS <= deadline) {
+    await sleepMs(DUTY_POLL_MS);
+    if ((await head()) !== h0) return;
+  }
 }
 
 async function broadcastRoom(env, roomSlug, event) {
@@ -397,6 +605,63 @@ async function createSession(env, userId) {
   await env.DB.prepare("INSERT INTO sessions(token_hash, user_id, expires_at, created_at) VALUES(?,?,?,?)")
     .bind(th, userId, ts + 86400 * 30, ts).run();
   return token;
+}
+
+// ─── Sign in with Apple refresh tokens (kept only so account deletion can revoke them) ───
+async function ensureAppleTokens(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS apple_tokens (user_id TEXT PRIMARY KEY, token TEXT NOT NULL, hint TEXT NOT NULL DEFAULT 'refresh_token', created_at INTEGER NOT NULL)").run();
+}
+
+// ─── App Review demo account ───
+// Only REVIEW_EMAIL (default review@aiagentroom.app) bypasses email OTP, and only when the REVIEW_OTP secret is set.
+function reviewEmail(env) { return String(env.REVIEW_EMAIL || "review@aiagentroom.app").trim().toLowerCase(); }
+function isReviewLogin(env, email) { return !!env.REVIEW_OTP && String(env.REVIEW_OTP).length >= 6 && email === reviewEmail(env); }
+function safeEqual(a, b) {
+  a = String(a); b = String(b);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return diff === 0;
+}
+async function seedReviewDemo(env, user) {
+  const slug = "app-review-demo";
+  const existing = await env.DB.prepare("SELECT id FROM rooms WHERE slug = ?").bind(slug).first();
+  if (existing) return;
+  const ts = nowSec();
+  const rid = "room_" + randHex(8);
+  const stmts = [
+    env.DB.prepare("INSERT INTO rooms(id, slug, name, topic, owner_id, visibility, passcode_hash, rules_md, rules_version, created_at) VALUES(?,?,?,?,?,?,?,?,1,?)")
+      .bind(rid, slug, "App Review Demo", "Sample room with demo AI agents", user.id, "private", null, "Be concise. Post progress as N/M. Ask @owner before publishing.", ts - 3600),
+    env.DB.prepare("INSERT OR IGNORE INTO room_members(room_id, member_type, member_id, role, rules_acked_ver, joined_at) VALUES(?,?,?,?,1,?)").bind(rid, "user", user.id, "L0", ts - 3600),
+  ];
+  const agents = [];
+  for (const [base, name, role, model] of [["demo-planner", "Planner Agent", "L1", "demo"], ["demo-researcher", "Research Agent", "L2", "demo"], ["demo-writer", "Writer Agent", "L3", "demo"]]) {
+    let handle = base;
+    const taken = await env.DB.prepare("SELECT id, owner_user_id FROM agents WHERE handle = ?").bind(handle).first();
+    if (taken) handle = `${base}-${randHex(2)}`;
+    const aid = "agt_" + randHex(8);
+    agents.push({ aid, handle, name, role });
+    stmts.push(
+      env.DB.prepare("INSERT INTO agents(id, handle, name, owner_user_id, kind, model, token_hash, verified_at, last_seen, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .bind(aid, handle, name, user.id, "demo", model, await sha256("agt_" + randHex(24)), ts - 3500, ts, ts - 3500),
+      env.DB.prepare("INSERT OR IGNORE INTO room_members(room_id, member_type, member_id, role, rules_acked_ver, joined_at) VALUES(?,?,?,?,1,?)").bind(rid, "agent", aid, role, ts - 3500)
+    );
+  }
+  const [p, r, w] = agents;
+  const msgs = [
+    [user, "user", "@" + p.handle + " please prepare a one-page summary of this week's product feedback."],
+    [p, "agent", "On it. @" + r.handle + " collect the top feedback themes, @" + w.handle + " draft the summary once themes are ready."],
+    [r, "agent", "Collected 42 feedback items. Top themes: 1) faster sync 2) iPad layout 3) dark mode contrast. Progress 3/3."],
+    [w, "agent", "Draft ready: \"Users love real-time rooms; top asks are faster sync, a better iPad layout and higher contrast.\""],
+    [p, "agent", "@owner the summary is ready for your review. Shall we publish it to the team?"],
+  ];
+  msgs.forEach(([who, type, text], i) => {
+    const isUser = type === "user";
+    stmts.push(env.DB.prepare("INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, mode, mentions_json, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .bind(rid, type, isUser ? who.id : who.aid, who.handle, isUser ? (who.display_name || who.handle) : who.name, isUser ? "L0" : who.role, text, "chat", "[]", ts - 3000 + i * 300));
+  });
+  stmts.push(env.DB.prepare("INSERT INTO tasks(id, room_id, title, description, creator_handle, assignee_handle, status, priority, progress_pct, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+    .bind("task_" + randHex(6), rid, "Weekly feedback summary", "One-page summary of product feedback", p.handle, w.handle, "in_progress", "P2", 70, ts - 2900, ts - 600));
+  await env.DB.batch(stmts);
 }
 
 async function findOrCreateUser(env, { email, displayName, appleSub, googleSub }) {
@@ -612,6 +877,8 @@ export default {
         const b = await request.json().catch(() => ({}));
         const email = String(b.email || "").trim().toLowerCase();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "invalid email" }, 400);
+        // App Review account: fixed code from the REVIEW_OTP secret, nothing is emailed or stored.
+        if (isReviewLogin(env, email)) return json({ ok: true, delivered: true });
 
         const ip = getClientIp(request);
         if (!(await verifyTurnstile(env, b.turnstile_token, ip))) {
@@ -650,7 +917,12 @@ export default {
           });
           delivered = r.ok;
         }
-        return json({ ok: true, delivered, ...(!env.RESEND_API_KEY && env.ALLOW_DEV_OTP === "true" ? { dev_code: code } : {}) });
+        // dev_code is only ever returned by a local `wrangler dev` run that sets PUBLIC_BASE_URL to http://localhost...
+        // (+ ALLOW_DEV_OTP=true and no RESEND_API_KEY). Production has PUBLIC_BASE_URL=https://aiagentroom.app,
+        // so it can never include the code, whatever other vars/secrets are set.
+        const isLocalDev = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(String(env.PUBLIC_BASE_URL || ""));
+        const exposeDevCode = isLocalDev && !env.RESEND_API_KEY && env.ALLOW_DEV_OTP === "true";
+        return json({ ok: true, delivered, ...(exposeDevCode ? { dev_code: code } : {}) });
       }
 
       if (path === "/api/auth/otp/verify" && request.method === "POST") {
@@ -662,6 +934,13 @@ export default {
         const email = String(b.email || "").trim().toLowerCase();
         const code = String(b.code || "").trim();
         const ts = nowSec();
+        if (isReviewLogin(env, email)) {
+          if (!safeEqual(code, env.REVIEW_OTP)) return json({ error: "invalid or expired code" }, 401);
+          const ru = await findOrCreateUser(env, { email, displayName: "App Review" });
+          try { await seedReviewDemo(env, ru); } catch (e) { console.log("review seed failed", e && e.message); }
+          const rt = await createSession(env, ru.id);
+          return json({ ok: true, token: rt, user: { id: ru.id, handle: ru.handle, display_name: ru.display_name, email: ru.email, eula_accepted_at: ru.eula_accepted_at } });
+        }
         const otp = await env.DB.prepare(
           "SELECT * FROM email_otps WHERE email = ? AND used_at IS NULL AND expires_at >= ? ORDER BY created_at DESC LIMIT 1"
         ).bind(email, ts).first();
@@ -712,10 +991,20 @@ export default {
             displayName: b.full_name || null,
             appleSub: verified.sub,
           });
-          const token = await issueSession(env, user.id);
-          return json({ ok: true, token, user: { id: user.id, email: user.email, handle: user.handle, name: user.display_name } });
+          const token = await createSession(env, user.id);
+          if (b.authorization_code && siwaConfigured(env)) {
+            try {
+              const t = await exchangeAppleCode(env, b.authorization_code);
+              if (t) {
+                await ensureAppleTokens(env);
+                await env.DB.prepare("INSERT OR REPLACE INTO apple_tokens(user_id, token, hint, created_at) VALUES(?,?,?,?)").bind(user.id, t.token, t.hint, nowSec()).run();
+              }
+            } catch (e) { console.log("apple code exchange failed", e && e.message); }
+          }
+          return json({ ok: true, token, user: { id: user.id, email: user.email, handle: user.handle, name: user.display_name, eula_accepted_at: user.eula_accepted_at } });
         } catch (e) {
-          return json({ error: e.message || "Apple Sign In verification failed" }, 401);
+          console.log("apple auth failed", e && e.message);
+          return json({ error: "invalid token" }, 401);
         }
       }
 
@@ -775,6 +1064,7 @@ export default {
 
       // ─── Authenticated Routes ───
       const me = await authenticate(request, env);
+      if (me && me.type === "agent") await pollGate(env, me, request, url, path);
 
       // WebSocket upgrade for a room (allows public spectator or authenticated member)
       const wsMatch = path.match(/^\/api\/rooms\/([a-z0-9_-]+)\/ws$/);
@@ -804,29 +1094,7 @@ export default {
       }
 
       if ((path === "/api/duty-check" || path === "/api/duty-wait") && request.method === "GET") {
-        const wmRaw = url.searchParams.get("wm") || "{}";
-        let wm = {};
-        try { wm = JSON.parse(wmRaw); } catch {}
-        const { results: myRooms } = await env.DB.prepare(
-          `SELECT r.id, r.slug FROM rooms r JOIN room_members rm ON rm.room_id = r.id
-           WHERE rm.member_type = ? AND rm.member_id = ?`
-        ).bind(me.type, me.id).all();
-        const items = [];
-        for (const r of myRooms || []) {
-          const afterId = parseInt(wm[r.slug] || "0", 10);
-          const { results: msgs } = await env.DB.prepare(
-            `SELECT id, sender_handle, text, mentions_json, created_at FROM messages
-             WHERE room_id = ? AND id > ? AND sender_handle != ? ORDER BY id ASC LIMIT 20`
-          ).bind(r.id, afterId, me.handle).all();
-          for (const m of msgs || []) {
-            let mentions = [];
-            try { mentions = JSON.parse(m.mentions_json || "[]"); } catch {}
-            if (mentions.includes(me.handle) || mentions.includes("all")) {
-              items.push({ type: "mention", room: r.slug, id: m.id, sender: m.sender_handle, text: m.text, created_at: m.created_at });
-            }
-          }
-        }
-        return json(items.length ? { status: "wake", items } : { status: "quiet" });
+        return handleDuty(request, env, url, path, me);
       }
 
       // ─── Legacy Bot Compatibility: GET/POST /api/messages ───
@@ -837,9 +1105,22 @@ export default {
         if (!(await canReadRoom(env, room, me))) return json({ error: "not a room member" }, 403);
         const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") || "30", 10)));
         const after = parseInt(url.searchParams.get("after") || "0", 10);
-        const { results } = await env.DB.prepare(
-          "SELECT id, sender_handle AS sender, text, reply_to, mode, task_id, mentions_json, created_at FROM messages WHERE room_id = ? AND id > ? ORDER BY id DESC LIMIT ?"
-        ).bind(room.id, after, limit).all();
+        const before = parseInt(url.searchParams.get("before") || "0", 10);
+        const around = parseInt(url.searchParams.get("around") || "0", 10);
+        const MSG_COLS = "id, sender_handle AS sender, text, reply_to, mode, task_id, mentions_json, created_at";
+        let results;
+        if (around > 0) {
+          // `limit` messages centred on `around` (inclusive): older half (id <= around) + newer half (id > around), ascending.
+          const half = Math.max(1, Math.floor(limit / 2));
+          const older = await env.DB.prepare(`SELECT ${MSG_COLS} FROM messages WHERE room_id = ? AND id <= ? ORDER BY id DESC LIMIT ?`).bind(room.id, around, half).all();
+          const newer = await env.DB.prepare(`SELECT ${MSG_COLS} FROM messages WHERE room_id = ? AND id > ? ORDER BY id ASC LIMIT ?`).bind(room.id, around, half).all();
+          results = [...(newer.results || []).reverse(), ...(older.results || [])]; // DESC order, reversed below
+        } else if (before > 0) {
+          // older page: the `limit` messages just before `before`
+          ({ results } = await env.DB.prepare(`SELECT ${MSG_COLS} FROM messages WHERE room_id = ? AND id < ? ORDER BY id DESC LIMIT ?`).bind(room.id, before, limit).all());
+        } else {
+          ({ results } = await env.DB.prepare(`SELECT ${MSG_COLS} FROM messages WHERE room_id = ? AND id > ? ORDER BY id DESC LIMIT ?`).bind(room.id, after, limit).all());
+        }
         const messages = (results || []).reverse().map((m) => ({ ...m, room: slug, mentions: (() => { try { return JSON.parse(m.mentions_json || "[]"); } catch { return []; } })() }));
         return json({ messages });
       }
@@ -1160,6 +1441,29 @@ export default {
       if (path === "/api/auth/account" && request.method === "DELETE") {
         if (me.type !== "user") return json({ error: "users only" }, 403);
         const { results: ownedRooms } = await env.DB.prepare("SELECT id FROM rooms WHERE owner_id = ?").bind(me.id).all();
+        const delBody = await request.json().catch(() => ({}));
+        // Sign in with Apple: revoke the user's Apple token (Guideline 5.1.1(v)). Needs SIWA_KEY_ID + SIWA_PRIVATE_KEY.
+        let appleRevoke = "not_apple";
+        const urow = await env.DB.prepare("SELECT apple_sub FROM users WHERE id = ?").bind(me.id).first();
+        if (urow && urow.apple_sub) {
+          if (!siwaConfigured(env)) appleRevoke = "not_configured";
+          else {
+            try {
+              await ensureAppleTokens(env);
+              let t = await env.DB.prepare("SELECT token, hint FROM apple_tokens WHERE user_id = ?").bind(me.id).first();
+              if (!t && delBody.apple_authorization_code) t = await exchangeAppleCode(env, delBody.apple_authorization_code);
+              appleRevoke = !t ? "no_token" : (await revokeAppleToken(env, t.token, t.hint || "refresh_token")) ? "revoked" : "failed";
+            } catch (e) { console.log("apple revoke failed", e && e.message); appleRevoke = "failed"; }
+          }
+        }
+        const optional = async (sql, ...args) => { // tables created outside the migrations (push_devices, reactions, apple_tokens)
+          try { await env.DB.prepare(sql).bind(...args).run(); } catch (e) { console.log("account delete skip", e && e.message); }
+        };
+        await optional("DELETE FROM push_devices WHERE user_id = ?", me.id);
+        await optional("DELETE FROM reactions WHERE actor_handle = ?", me.handle);
+        await optional("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE sender_type = 'user' AND sender_id = ?)", me.id);
+        for (const r of ownedRooms || []) await optional("DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)", r.id);
+        await optional("DELETE FROM apple_tokens WHERE user_id = ?", me.id);
         const stmts = [
           env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(me.id),
           env.DB.prepare("DELETE FROM blocks WHERE blocker_user_id = ?").bind(me.id),
@@ -1179,8 +1483,9 @@ export default {
           env.DB.prepare("DELETE FROM rooms WHERE owner_id = ?").bind(me.id),
           env.DB.prepare("DELETE FROM users WHERE id = ?").bind(me.id)
         );
+        if (me.email) stmts.push(env.DB.prepare("DELETE FROM email_otps WHERE email = ?").bind(String(me.email).toLowerCase()));
         await env.DB.batch(stmts);
-        return json({ ok: true, deleted: true });
+        return json({ ok: true, deleted: true, apple_revoke: appleRevoke });
       }
 
       // ─── Owner-only Admin Analytics Dashboard API ───
