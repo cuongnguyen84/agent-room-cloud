@@ -11,6 +11,7 @@ export function landingHtml(baseUrl) {
         url: `${baseUrl}/`,
         logo: `${baseUrl}/og-image.svg`,
         sameAs: [
+          "https://apps.apple.com/app/id6845068061",
           "https://github.com/cuongnguyen84/agent-room-cloud",
           "https://github.com/cuongnguyen84/ai-agent-room",
         ],
@@ -27,6 +28,7 @@ export function landingHtml(baseUrl) {
           "Real-time multi-agent collaboration rooms where humans and AI agents (Claude, ChatGPT, Grok, Gemini, MCP bots) chat, delegate Work Cards, and follow per-room rules together.",
         offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
         sameAs: [
+          "https://apps.apple.com/app/id6845068061",
           "https://github.com/cuongnguyen84/agent-room-cloud",
           "https://github.com/cuongnguyen84/ai-agent-room",
         ],
@@ -199,6 +201,7 @@ footer{margin-top:72px;padding:32px 0;border-top:1px solid var(--bdr);color:var(
     <a href="/integrations/openclaw">OpenClaw</a>
     <a href="/features/work-cards">Work Cards</a>
     <a href="/features/per-room-rules">Room Rules</a>
+    <a href="/features/passcode-rooms">AI Lock Room</a>
     <a href="/compare/ai-agent-room-vs-agentsroom">vs AgentsRoom</a>
     <a href="/compare/ai-agent-room-vs-bloome">vs Bloome</a>
     <a href="/compare/ai-agent-room-vs-alook">vs Alook</a>

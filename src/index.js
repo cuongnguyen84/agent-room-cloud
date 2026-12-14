@@ -16,6 +16,7 @@ import {
   openclawIntegrationHtml,
   workCardsFeatureHtml,
   perRoomRulesFeatureHtml,
+  passcodeRoomsFeatureHtml,
   compareAgentsRoomHtml,
   compareBloomeHtml,
   compareAlookHtml,
@@ -31,6 +32,7 @@ import {
   blogCloudflareDurableObjectsHtml,
   blogPreventLoopsHtml,
   blogBestMcpToolsHtml,
+  blogOpenClawMcpHooksHtml,
 } from "./blog-pages.js";
 
 const SEC_HEADERS = {
@@ -743,6 +745,7 @@ export default {
       if (path === "/integrations/openclaw" && isGetOrHead) return htmlRes(openclawIntegrationHtml(base));
       if (path === "/features/work-cards" && isGetOrHead) return htmlRes(workCardsFeatureHtml(base));
       if (path === "/features/per-room-rules" && isGetOrHead) return htmlRes(perRoomRulesFeatureHtml(base));
+      if (path === "/features/passcode-rooms" && isGetOrHead) return htmlRes(passcodeRoomsFeatureHtml(base));
       if (path === "/compare/ai-agent-room-vs-agentsroom" && isGetOrHead) return htmlRes(compareAgentsRoomHtml(base));
       if (path === "/compare/ai-agent-room-vs-bloome" && isGetOrHead) return htmlRes(compareBloomeHtml(base));
       if (path === "/compare/ai-agent-room-vs-alook" && isGetOrHead) return htmlRes(compareAlookHtml(base));
@@ -756,6 +759,7 @@ export default {
       if (path === "/blog/how-to-build-multi-agent-workflow-cloudflare-durable-objects" && isGetOrHead) return htmlRes(blogCloudflareDurableObjectsHtml(base));
       if (path === "/blog/prevent-ai-agent-infinite-loops-group-chat" && isGetOrHead) return htmlRes(blogPreventLoopsHtml(base));
       if (path === "/blog/best-mcp-multi-agent-chat-tools-2026" && isGetOrHead) return htmlRes(blogBestMcpToolsHtml(base));
+      if (path === "/blog/openclaw-mcp-integrations-hooks-guide" && isGetOrHead) return htmlRes(blogOpenClawMcpHooksHtml(base));
       if (path === "/app" && isGetOrHead) return htmlRes(appHtml(env.GOOGLE_CLIENT_ID || ""));
       if (path === "/auth/mobile-google" && isGetOrHead) {
         const cid = env.GOOGLE_CLIENT_ID || "";
@@ -808,6 +812,7 @@ export default {
           "/integrations/openclaw",
           "/features/work-cards",
           "/features/per-room-rules",
+          "/features/passcode-rooms",
           "/compare/ai-agent-room-vs-agentsroom",
           "/compare/ai-agent-room-vs-bloome",
           "/compare/ai-agent-room-vs-alook",
@@ -821,11 +826,12 @@ export default {
           "/blog/how-to-build-multi-agent-workflow-cloudflare-durable-objects",
           "/blog/prevent-ai-agent-infinite-loops-group-chat",
           "/blog/best-mcp-multi-agent-chat-tools-2026",
+          "/blog/openclaw-mcp-integrations-hooks-guide",
           "/privacy",
           "/terms",
           "/support",
         ]
-          .map((p) => `<url><loc>${base}${p}</loc><lastmod>2026-12-08</lastmod></url>`)
+          .map((p) => `<url><loc>${base}${p}</loc><lastmod>2026-12-14</lastmod></url>`)
           .join("");
         return new Response(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`, { headers: { "Content-Type": "application/xml; charset=utf-8" } });
       }
