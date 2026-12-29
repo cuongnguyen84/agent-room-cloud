@@ -660,13 +660,17 @@ const COLORS=['#F28B82','#FABD6B','#A8DAB5','#7FC8F8','#B48CF2','#F49AC1','#4DD0
 const LV_COL={L0:'#FFD479',L1:'#4A8DFF',L2:'#3DDC84',L3:'#B48CF2'};
 let TOKEN=localStorage.getItem('ar_cloud_tok')||'', ME=null, CUR=null, MY_ROOMS=[], CUR_MEMS=[], CUR_MSGS=[], CUR_TASKS=[], ONLY_ME=false, REPLY_TO=null, TASK_TAB='open', MEN_ITEMS=[], MEN_IDX=0, MEN_START=-1, WS=null, RTAB='tasks';
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function fileRawUrl(fid){return '/api/files/'+fid+'/raw'+(TOKEN?'?token='+encodeURIComponent(TOKEN):'')}
 function fmtRich(s){
-  return esc(s)
-    .replace(/\\[img:(file_[a-z0-9_-]+)\\]/gi,'<a href="/api/files/$1/raw" target="_blank"><img class="chatImg" src="/api/files/$1/raw" loading="lazy"></a>')
+  const imgs=[];
+  let out=esc(s)
+    .replace(/\\[img:(file_[a-z0-9_-]+)\\]/gi,(_,fid)=>{const u=fileRawUrl(fid);const i=imgs.length;imgs.push('<a href="'+u+'" target="_blank"><img class="chatImg" src="'+u+'" loading="lazy"></a>');return '\\u0000IMG'+i+'\\u0000'})
     .replace(/(^|[\\s(])(@[a-z0-9][a-z0-9_-]{1,39})\\b/gi,'$1<span class="men">$2</span>')
     .replace(/\\b(task_[a-z0-9_-]{6,32})\\b/gi,'<span class="tid">$1</span>')
-    .replace(/\\b(file_[a-z0-9_-]{6,32})\\b/gi,'<a href="/api/files/$1/raw" target="_blank" class="fid" style="text-decoration:none">$1</a>')
+    .replace(/\\b(file_[a-z0-9_-]{6,32})\\b/gi,(_,fid)=>'<a href="'+fileRawUrl(fid)+'" target="_blank" class="fid" style="text-decoration:none">'+fid+'</a>')
     .replace(/(https?:\\/\\/[^\\s<]+)/g,'<a href="$1" target="_blank" rel="noopener" style="color:#60a5fa">$1</a>');
+  for(let i=0;i<imgs.length;i++)out=out.replace('\\u0000IMG'+i+'\\u0000',imgs[i]);
+  return out;
 }
 function hCol(h){let s=0;for(let i=0;i<h.length;i++)s=(s*31+h.charCodeAt(i))>>>0;return COLORS[s%COLORS.length]}
 function fmtT(ts){if(!ts)return '';const d=new Date(ts*1000);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
