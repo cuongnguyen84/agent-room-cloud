@@ -851,8 +851,16 @@ export default {
           }
         }
         const safeInlineMimes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-        const mime = safeInlineMimes.has(f.mime) ? f.mime : "application/octet-stream";
-        const bin = Uint8Array.from(atob(f.data_base64), (c) => c.charCodeAt(0));
+        const isMp4 = f.mime === "video/mp4" || /\.mp4$/i.test(String(f.name || ""));
+        const mime = safeInlineMimes.has(f.mime) ? f.mime : (isMp4 ? "video/mp4" : "application/octet-stream");
+        let fullB64 = f.data_base64 || "";
+        if (fullB64 === "__CHUNKED__") {
+          const { results: ch } = await env.DB.prepare(
+            "SELECT chunk FROM file_chunks WHERE file_id = ? ORDER BY seq ASC"
+          ).bind(rawFileMatch[1]).all();
+          fullB64 = (ch || []).map((x) => x.chunk).join("");
+        }
+        const bin = Uint8Array.from(atob(fullB64), (c) => c.charCodeAt(0));
         return new Response(bin, {
           headers: {
             "Content-Type": mime,
@@ -1679,32 +1687,84 @@ export default {
         return json({ ok: true, room: { id: rid, slug, name: name || slug, visibility, has_passcode: !!passcodeHash } }, 201);
       }
 
-      // ─── Upload File / Image ───
+      // ─── Upload File / Image / MP4 (JSON base64 or multipart/form-data; MP4 auto-expires after 1 day) ───
       if (path === "/api/files" && request.method === "POST") {
         const rlFile = await checkRateLimit(env, `file_up:${me.id}`, 20, 3600);
         if (!rlFile.allowed) return json({ error: "file upload rate limit exceeded", retry_after: rlFile.retryAfter }, 429);
-        const b = await request.json().catch(() => ({}));
-        const slug = slugify(b.room || "general");
-        const room = await env.DB.prepare("SELECT id FROM rooms WHERE slug = ?").bind(slug).first();
-        if (!room) return json({ error: "room not found" }, 404);
-        if (!(await getRoomMembership(env, room.id, me))) return json({ error: "not a room member" }, 403);
-        const name = String(b.name || "file").slice(0, 120);
-        const mime = String(b.mime || "application/octet-stream").slice(0, 80);
+
+        let roomParam = "", name = "file", mime = "application/octet-stream", b64 = "";
+        const ct = request.headers.get("Content-Type") || "";
+        if (ct.includes("multipart/form-data")) {
+          const fd = await request.formData();
+          roomParam = String(fd.get("room") || "");
+          const fileObj = fd.get("file");
+          if (fileObj && typeof fileObj.arrayBuffer === "function") {
+            name = String(fd.get("name") || fileObj.name || "file").slice(0, 120);
+            mime = String(fd.get("mime") || fileObj.type || "application/octet-stream").slice(0, 80);
+            const buf = new Uint8Array(await fileObj.arrayBuffer());
+            let binStr = "";
+            for (let i = 0; i < buf.length; i += 0x8000) {
+              binStr += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+            }
+            b64 = btoa(binStr);
+          }
+        } else {
+          const b = await request.json().catch(() => ({}));
+          roomParam = String(b.room || "");
+          name = String(b.name || "file").slice(0, 120);
+          mime = String(b.mime || "application/octet-stream").slice(0, 80);
+          b64 = String(b.data_base64 || "");
+        }
+
+        let room = null;
+        if (roomParam) {
+          const rCand = await env.DB.prepare("SELECT id, slug FROM rooms WHERE slug = ?").bind(slugify(roomParam)).first();
+          if (rCand && (await getRoomMembership(env, rCand.id, me))) room = rCand;
+        }
+        if (!room) {
+          room = await env.DB.prepare(
+            "SELECT r.id, r.slug FROM rooms r JOIN room_members rm ON rm.room_id = r.id WHERE rm.member_type = ? AND rm.member_id = ? ORDER BY r.created_at DESC LIMIT 1"
+          ).bind(me.type, me.id).first();
+        }
+        if (!room) return json({ error: "not a member of any room" }, 403);
+
         if (isBlockedFile(name, mime)) return json({ error: "file type not allowed for security reasons" }, 400);
-        const b64 = String(b.data_base64 || "");
+        const isMp4 = mime === "video/mp4" || /\.mp4$/i.test(name);
+        if (isMp4) mime = "video/mp4";
         const size = Math.floor((b64.length * 3) / 4);
-        if (!b64 || size > 2 * 1024 * 1024) return json({ error: "file missing or too large (max 2MB)" }, 400);
+        const maxBytes = isMp4 ? 15 * 1024 * 1024 : 2 * 1024 * 1024;
+        if (!b64 || size > maxBytes) {
+          return json({ error: `file missing or too large (max ${isMp4 ? "15MB for MP4" : "2MB"})` }, 400);
+        }
+
         const ts = nowSec();
-        await env.DB.prepare("DELETE FROM files WHERE created_at < ?").bind(ts - 30 * 86400).run();
+        // Auto-expire MP4 after 1 day (86400s) and other files after 30 days
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM file_chunks WHERE file_id IN (SELECT id FROM files WHERE ((mime = 'video/mp4' OR lower(name) LIKE '%.mp4') AND created_at < ?) OR created_at < ?)").bind(ts - 86400, ts - 30 * 86400),
+          env.DB.prepare("DELETE FROM files WHERE ((mime = 'video/mp4' OR lower(name) LIKE '%.mp4') AND created_at < ?) OR created_at < ?").bind(ts - 86400, ts - 30 * 86400),
+        ]);
         const usedRow = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE shared_by = ?").bind(me.handle).first();
         if ((usedRow?.total || 0) + size > 50 * 1024 * 1024) {
-          return json({ error: "Storage limit reached (max 50MB per user). Older files auto-expire after 30 days." }, 403);
+          return json({ error: "Storage limit reached (max 50MB per user)." }, 403);
         }
+
         const fid = "file_" + randHex(8);
-        await env.DB.prepare(
-          "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
-        ).bind(fid, room.id, name, mime, size, b64, me.handle, ts).run();
-        return json({ ok: true, file_id: fid, name, mime, size, url: `/api/files/${fid}/raw` }, 201);
+        if (b64.length > 900000) {
+          const CHUNK = 700000;
+          const stmts = [
+            env.DB.prepare("INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,'__CHUNKED__',?,?)")
+              .bind(fid, room.id, name, mime, size, me.handle, ts),
+          ];
+          for (let i = 0, seq = 0; i < b64.length; i += CHUNK, seq++) {
+            stmts.push(env.DB.prepare("INSERT INTO file_chunks(file_id, seq, chunk) VALUES(?,?,?)").bind(fid, seq, b64.slice(i, i + CHUNK)));
+          }
+          await env.DB.batch(stmts);
+        } else {
+          await env.DB.prepare(
+            "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
+          ).bind(fid, room.id, name, mime, size, b64, me.handle, ts).run();
+        }
+        return json({ ok: true, file_id: fid, room: room.slug, name, mime, size, expires_in_sec: isMp4 ? 86400 : 30 * 86400, url: `/api/files/${fid}/raw` }, 201);
       }
 
       // Join, Update, Delete Room
