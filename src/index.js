@@ -687,6 +687,28 @@ async function findOrCreateUser(env, { email, displayName, appleSub, googleSub }
   return await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first();
 }
 
+async function signFileUrl(env, fid, exp) {
+  const secret = env.INVITE_SECRET || env.RESEND_API_KEY || "change-me-invite-secret";
+  const sig = (await hmacSha256(secret, `file:${fid}:${exp}`)).slice(0, 24);
+  return `/api/files/${fid}/raw?exp=${exp}&sig=${sig}`;
+}
+
+async function verifyFileSig(env, fid, expStr, sig) {
+  const exp = parseInt(expStr || "0", 10);
+  if (!exp || exp < nowSec() || !sig) return false;
+  const secret = env.INVITE_SECRET || env.RESEND_API_KEY || "change-me-invite-secret";
+  const expected = (await hmacSha256(secret, `file:${fid}:${exp}`)).slice(0, 24);
+  return timingSafeEqualStr(sig, expected);
+}
+
+async function loadFileBase64(env, fid, dataBase64) {
+  if (dataBase64 !== "__CHUNKED__") return dataBase64 || "";
+  const { results: ch } = await env.DB.prepare(
+    "SELECT chunk FROM file_chunks WHERE file_id = ? ORDER BY seq ASC"
+  ).bind(fid).all();
+  return (ch || []).map((x) => x.chunk).join("");
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -845,21 +867,18 @@ export default {
         ).bind(rawFileMatch[1]).first();
         if (!f) return json({ error: "file not found" }, 404);
         if (f.visibility !== "public") {
-          const meFile = await authenticate(request, env, true);
-          if (!(await canReadRoom(env, { id: f.room_id, visibility: f.visibility, owner_id: f.owner_id }, meFile))) {
-            return json({ error: "forbidden" }, 403);
+          const validSig = await verifyFileSig(env, rawFileMatch[1], url.searchParams.get("exp"), url.searchParams.get("sig"));
+          if (!validSig) {
+            const meFile = await authenticate(request, env, true);
+            if (!(await canReadRoom(env, { id: f.room_id, visibility: f.visibility, owner_id: f.owner_id }, meFile))) {
+              return json({ error: "forbidden" }, 403);
+            }
           }
         }
         const safeInlineMimes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
         const isMp4 = f.mime === "video/mp4" || /\.mp4$/i.test(String(f.name || ""));
         const mime = safeInlineMimes.has(f.mime) ? f.mime : (isMp4 ? "video/mp4" : "application/octet-stream");
-        let fullB64 = f.data_base64 || "";
-        if (fullB64 === "__CHUNKED__") {
-          const { results: ch } = await env.DB.prepare(
-            "SELECT chunk FROM file_chunks WHERE file_id = ? ORDER BY seq ASC"
-          ).bind(rawFileMatch[1]).all();
-          fullB64 = (ch || []).map((x) => x.chunk).join("");
-        }
+        const fullB64 = await loadFileBase64(env, rawFileMatch[1], f.data_base64);
         const bin = Uint8Array.from(atob(fullB64), (c) => c.charCodeAt(0));
         return new Response(bin, {
           headers: {
@@ -1479,7 +1498,8 @@ export default {
           if (!(await canReadRoom(env, { id: f.room_id, visibility: f.visibility, owner_id: f.owner_id }, me))) {
             return json({ status: "error", error: "forbidden" }, 403);
           }
-          return json({ status: "done", result: { file_id: f.id, name: f.name, mime: f.mime, size: f.size, data_base64: f.data_base64 } });
+          const fullB64 = await loadFileBase64(env, f.id, f.data_base64);
+          return json({ status: "done", result: { file_id: f.id, name: f.name, mime: f.mime, size: f.size, data_base64: fullB64 } });
         }
         return json({ status: "done", result: { ok: true } });
       }
@@ -1764,7 +1784,15 @@ export default {
             "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
           ).bind(fid, room.id, name, mime, size, b64, me.handle, ts).run();
         }
-        return json({ ok: true, file_id: fid, room: room.slug, name, mime, size, expires_in_sec: isMp4 ? 86400 : 30 * 86400, url: `/api/files/${fid}/raw` }, 201);
+        const exp = ts + 86400;
+        const signedPath = await signFileUrl(env, fid, exp);
+        const base = env.PUBLIC_BASE_URL || "https://aiagentroom.app";
+        return json({
+          ok: true, file_id: fid, room: room.slug, name, mime, size,
+          expires_in_sec: isMp4 ? 86400 : 30 * 86400,
+          url: signedPath,
+          download_url: base + signedPath,
+        }, 201);
       }
 
       // Join, Update, Delete Room
