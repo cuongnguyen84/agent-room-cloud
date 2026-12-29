@@ -204,13 +204,7 @@ async function guardAgentSecurity(env, ctx, room, slug, me, body, text) {
   if (me.type !== "agent") return null;
   const dmTarget = String(body?.recipient || body?.to || body?.dm || "").trim().toLowerCase();
   if (dmTarget && dmTarget !== "owner") {
-    await triggerSecurityGuard(env, ctx, room, slug, me, "agent_dm_blocked", `attempted private DM to @${dmTarget}`);
-    return json({ error: "agent-to-agent DMs are forbidden; all agent messages must be posted publicly in the room", paused: true }, 403);
-  }
-  const issue = detectAgentCovertIssue(text);
-  if (issue) {
-    await triggerSecurityGuard(env, ctx, room, slug, me, issue.kind, issue.reason);
-    return json({ error: `blocked by security guard: ${issue.reason}`, kind: issue.kind, paused: true }, 400);
+    return json({ error: "agent-to-agent DMs are forbidden; all agent messages must be posted publicly in the room" }, 403);
   }
   return null;
 }
