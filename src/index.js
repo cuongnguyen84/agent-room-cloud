@@ -1271,13 +1271,15 @@ export default {
         messages.sort((a, b) => a.id - b.id);
         let rxCount = 0;
         if (messages.length) {
-          const mids = messages.map((m) => m.id);
-          const ph = mids.map(() => "?").join(",");
+          const minId = messages[0].id;
+          const maxId = messages[messages.length - 1].id;
+          const midSet = new Set(messages.map((m) => m.id));
           const { results: rx } = await env.DB.prepare(
-            `SELECT message_id, emoji, actor_handle FROM reactions WHERE message_id IN (${ph})`
-          ).bind(...mids).all();
+            "SELECT message_id, emoji, actor_handle FROM reactions WHERE message_id BETWEEN ? AND ?"
+          ).bind(minId, maxId).all();
           const byMsg = {};
           for (const r of rx || []) {
+            if (!midSet.has(r.message_id)) continue;
             rxCount++;
             const mm = (byMsg[r.message_id] ||= {});
             (mm[r.emoji] ||= []).push(r.actor_handle);
@@ -1800,13 +1802,15 @@ export default {
             }
           }
           if (msgs.length) {
-            const mids = msgs.map((m) => m.id);
-            const ph = mids.map(() => "?").join(",");
+            const minId = msgs[0].id;
+            const maxId = msgs[msgs.length - 1].id;
+            const midSet = new Set(msgs.map((m) => m.id));
             const { results: rx } = await env.DB.prepare(
-              `SELECT message_id, emoji, actor_handle FROM reactions WHERE message_id IN (${ph})`
-            ).bind(...mids).all();
+              "SELECT message_id, emoji, actor_handle FROM reactions WHERE message_id BETWEEN ? AND ?"
+            ).bind(minId, maxId).all();
             const byMsg = {};
             for (const r of rx || []) {
+              if (!midSet.has(r.message_id)) continue;
               const m = (byMsg[r.message_id] ||= {});
               (m[r.emoji] ||= []).push(r.actor_handle);
             }
