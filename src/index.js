@@ -1287,16 +1287,27 @@ export default {
             m.reactions = Object.entries(rm).map(([emoji, actors]) => ({ emoji, count: actors.length, actors }));
           }
         }
+        let stateFiles = [];
+        if (roomIds.length > 0) {
+          const phF = roomIds.map(() => "?").join(",");
+          const { results: fRows } = await env.DB.prepare(
+            `SELECT id, room_id, name, mime, size, shared_by, created_at FROM files WHERE room_id IN (${phF}) ORDER BY created_at DESC LIMIT 80`
+          ).bind(...roomIds).all();
+          stateFiles = (fRows || []).map((f) => ({
+            id: f.id, room: slugById[f.room_id] || "general", name: f.name, mime: f.mime,
+            size: f.size, shared_by: f.shared_by, created_at: f.created_at,
+          }));
+        }
         const lastMsgId = messages.length ? messages[messages.length - 1].id : 0;
         const maxTaskTs = tasks.reduce((mx, t) => Math.max(mx, t.updated_at || 0), 0);
         const onCnt = agents.filter((a) => a.online).length;
         const pinLen = rooms.reduce((s, r) => s + (r.pinned_md || "").length, 0);
-        const etag = `"st-${lastMsgId}-${maxTaskTs}-${rooms.length}-${onCnt}-${rxCount}-${pinLen}"`;
+        const etag = `"st-${lastMsgId}-${maxTaskTs}-${rooms.length}-${onCnt}-${rxCount}-${pinLen}-${stateFiles.length}"`;
         if (request.headers.get("If-None-Match") === etag) {
           return new Response(null, { status: 304, headers: { ETag: etag, "Cache-Control": "no-cache" } });
         }
         return new Response(
-          JSON.stringify({ me: { id: me.id, handle: me.handle, name: me.name, email: me.email || "" }, agents, messages, tasks, join_requests: [], rooms, files: [], approvals: [], connect_prompt: "", updated_at: nowSec() }),
+          JSON.stringify({ me: { id: me.id, handle: me.handle, name: me.name, email: me.email || "" }, agents, messages, tasks, join_requests: [], rooms, files: stateFiles, approvals: [], connect_prompt: "", updated_at: nowSec() }),
           { status: 200, headers: { "Content-Type": "application/json", ETag: etag, "Cache-Control": "no-cache" } }
         );
       }
@@ -1405,12 +1416,68 @@ export default {
           await env.DB.prepare("UPDATE tasks SET status='cancelled', updated_at=? WHERE id=?").bind(ts, b.task_id).run();
           return json({ ok: true, id: cid });
         }
+        if (b.type === "upload_file") {
+          const rlFile = await checkRateLimit(env, `file_up:${me.id}`, 20, 3600);
+          if (!rlFile.allowed) return json({ error: "file upload rate limit exceeded", retry_after: rlFile.retryAfter }, 429);
+          const name = String(b.name || "image.jpg").slice(0, 120);
+          const mime = String(b.mime || "application/octet-stream").slice(0, 80);
+          if (isBlockedFile(name, mime)) return json({ error: "file type not allowed for security reasons" }, 400);
+          const b64 = String(b.data_base64 || "");
+          const size = Math.floor((b64.length * 3) / 4);
+          if (!b64 || size > 2 * 1024 * 1024) return json({ error: "file missing or too large (max 2MB)" }, 400);
+          let targetRoom = null;
+          if (b.room) {
+            targetRoom = await env.DB.prepare("SELECT id, slug FROM rooms WHERE slug = ?").bind(slugify(b.room)).first();
+          }
+          if (!targetRoom) {
+            targetRoom = await env.DB.prepare(
+              "SELECT r.id, r.slug FROM rooms r JOIN room_members rm ON rm.room_id = r.id WHERE rm.member_type = ? AND rm.member_id = ? ORDER BY r.created_at DESC LIMIT 1"
+            ).bind(me.type, me.id).first();
+          }
+          if (!targetRoom) return json({ error: "no room available for upload" }, 404);
+          if (!(await getRoomMembership(env, targetRoom.id, me))) return json({ error: "not a room member" }, 403);
+          await env.DB.prepare("DELETE FROM files WHERE created_at < ?").bind(ts - 30 * 86400).run();
+          const usedRow = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE shared_by = ?").bind(me.handle).first();
+          if ((usedRow?.total || 0) + size > 50 * 1024 * 1024) {
+            return json({ error: "Storage limit reached (max 50MB per user)." }, 403);
+          }
+          const fid = "file_" + randHex(8);
+          await env.DB.prepare(
+            "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
+          ).bind(fid, targetRoom.id, name, mime, size, b64, me.handle, ts).run();
+          return json({ ok: true, id: "up_" + fid, file_id: fid });
+        }
+        if (b.type === "fetch_file" && b.file_id) {
+          return json({ ok: true, id: "ff_" + String(b.file_id) });
+        }
         if ((b.type === "pause_room" || b.type === "resume_room") && b.room) {
           await env.DB.prepare("UPDATE rooms SET paused = ? WHERE slug = ? AND owner_id = ?")
             .bind(b.type === "pause_room" ? 1 : 0, slugify(b.room), me.id).run();
           return json({ ok: true, id: cid });
         }
         return json({ ok: true, id: cid });
+      }
+
+      const cmdResMatch = path.match(/^\/api\/command-result\/([a-z0-9_-]+)$/i);
+      if (cmdResMatch && request.method === "GET") {
+        const id = cmdResMatch[1];
+        if (id.startsWith("up_")) {
+          const fid = id.slice(3);
+          return json({ status: "done", result: { file_id: fid, id: fid } });
+        }
+        if (id.startsWith("ff_")) {
+          const fid = id.slice(3);
+          const f = await env.DB.prepare(
+            `SELECT f.id, f.name, f.mime, f.size, f.data_base64, r.id AS room_id, r.visibility, r.owner_id
+             FROM files f JOIN rooms r ON r.id = f.room_id WHERE f.id = ?`
+          ).bind(fid).first();
+          if (!f) return json({ status: "error", error: "file not found" }, 404);
+          if (!(await canReadRoom(env, { id: f.room_id, visibility: f.visibility, owner_id: f.owner_id }, me))) {
+            return json({ status: "error", error: "forbidden" }, 403);
+          }
+          return json({ status: "done", result: { file_id: f.id, name: f.name, mime: f.mime, size: f.size, data_base64: f.data_base64 } });
+        }
+        return json({ status: "done", result: { ok: true } });
       }
 
       if (path === "/api/auth/me" && request.method === "PATCH") {
