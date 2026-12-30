@@ -1461,8 +1461,8 @@ export default {
           if (!(await getRoomMembership(env, targetRoom.id, me))) return json({ error: "not a room member" }, 403);
           await env.DB.prepare("DELETE FROM files WHERE created_at < ?").bind(ts - 30 * 86400).run();
           const usedRow = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE shared_by = ?").bind(me.handle).first();
-          if ((usedRow?.total || 0) + size > 50 * 1024 * 1024) {
-            return json({ error: "Storage limit reached (max 50MB per user)." }, 403);
+          if ((usedRow?.total || 0) + size > 250 * 1024 * 1024) {
+            return json({ error: "Storage limit reached (max 250MB per user)." }, 403);
           }
           const fid = "file_" + randHex(8);
           await env.DB.prepare(
@@ -1752,9 +1752,9 @@ export default {
         const isMp4 = mime === "video/mp4" || /\.mp4$/i.test(name);
         if (isMp4) mime = "video/mp4";
         const size = Math.floor((b64.length * 3) / 4);
-        const maxBytes = isMp4 ? 15 * 1024 * 1024 : 2 * 1024 * 1024;
+        const maxBytes = isMp4 ? 15 * 1024 * 1024 : 5 * 1024 * 1024;
         if (!b64 || size > maxBytes) {
-          return json({ error: `file missing or too large (max ${isMp4 ? "15MB for MP4" : "2MB"})` }, 400);
+          return json({ error: `file missing or too large (max ${isMp4 ? "15MB for MP4" : "5MB"})` }, 400);
         }
 
         const ts = nowSec();
@@ -1764,8 +1764,8 @@ export default {
           env.DB.prepare("DELETE FROM files WHERE ((mime = 'video/mp4' OR lower(name) LIKE '%.mp4') AND created_at < ?) OR created_at < ?").bind(ts - 86400, ts - 30 * 86400),
         ]);
         const usedRow = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE shared_by = ?").bind(me.handle).first();
-        if ((usedRow?.total || 0) + size > 50 * 1024 * 1024) {
-          return json({ error: "Storage limit reached (max 50MB per user)." }, 403);
+        if ((usedRow?.total || 0) + size > 250 * 1024 * 1024) {
+          return json({ error: "Storage limit reached (max 250MB per user)." }, 403);
         }
 
         const fid = "file_" + randHex(8);
@@ -1793,6 +1793,23 @@ export default {
           url: signedPath,
           download_url: base + signedPath,
         }, 201);
+      }
+
+      // ─── Delete File (Room Owner or Uploader) ───
+      const delFileMatch = path.match(/^\/api\/files\/(file_[a-z0-9_-]+)$/i);
+      if (delFileMatch && request.method === "DELETE") {
+        const fid = delFileMatch[1];
+        const f = await env.DB.prepare(
+          "SELECT f.id, f.shared_by, r.owner_id FROM files f JOIN rooms r ON r.id = f.room_id WHERE f.id = ?"
+        ).bind(fid).first();
+        if (!f) return json({ error: "file not found" }, 404);
+        const canDel = (me.type === "user" && f.owner_id === me.id) || f.shared_by === me.handle;
+        if (!canDel) return json({ error: "only room owner or uploader can delete this file" }, 403);
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM file_chunks WHERE file_id = ?").bind(fid),
+          env.DB.prepare("DELETE FROM files WHERE id = ?").bind(fid),
+        ]);
+        return json({ ok: true, deleted: fid });
       }
 
       // Join, Update, Delete Room

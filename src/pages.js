@@ -866,13 +866,21 @@ function setRtab(k){RTAB=k;document.getElementById('rtTasks').classList.toggle('
 async function loadFiles(){
   if(!CUR)return;
   const d=await api('/api/rooms/'+CUR.slug+'/files');
-  document.getElementById('panelFiles').innerHTML=(d.files||[]).map(f=>'<div class="fRow" onclick="window.open(\\'/api/files/'+f.id+'/raw\\',\\'_blank\\')"><span>'+((f.mime||'').startsWith('image/')?'🖼':'📄')+'</span><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(f.name)+'</div><div class="meta">'+(f.size<1024?f.size+' B':(f.size/1024).toFixed(1)+' KB')+' · @'+esc(f.shared_by)+'</div></div></div>').join('')||'<div class="meta">No files yet</div>';
+  const isOwn=ME&&CUR.owner_id===ME.id;
+  document.getElementById('panelFiles').innerHTML=(d.files||[]).map(f=>{
+    const ico=(f.mime||'').startsWith('image/')?'🖼':((f.mime||'')==='video/mp4'||/\\.mp4$/i.test(f.name||''))?'🎬':'📄';
+    const sz=f.size>=1048576?(f.size/1048576).toFixed(1)+' MB':(f.size<1024?f.size+' B':(f.size/1024).toFixed(1)+' KB');
+    const canDel=isOwn||(ME&&f.shared_by===ME.handle);
+    return '<div class="fRow"><span onclick="window.open(fileRawUrl(\\''+f.id+'\\'),\\'_blank\\')" style="cursor:pointer">'+ico+'</span><div onclick="window.open(fileRawUrl(\\''+f.id+'\\'),\\'_blank\\')" style="flex:1;min-width:0;cursor:pointer"><div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(f.name)+'</div><div class="meta">'+sz+' · @'+esc(f.shared_by)+'</div></div>'+(canDel?'<button class="wClose" style="color:var(--err)" title="Delete file" onclick="delFile(\\''+f.id+'\\',\\''+esc(f.name)+'\\')">🗑</button>':'')+'</div>';
+  }).join('')||'<div class="meta">No files yet</div>';
 }
+async function delFile(id,name){if(!confirm('Delete file "'+name+'"?'))return;await api('/api/files/'+id,{method:'DELETE'});loadFiles()}
 function handlePaste(ev){const fl=(ev.clipboardData||{}).files;if(fl&&fl.length){ev.preventDefault();handleUpload(fl)}}
 async function handleUpload(list){
   if(!CUR||!list||!list.length)return;
   const f=list[0];
-  if(f.size>1024*1024&&!f.type.startsWith('image/'))return alert('File too large (max 1MB)');
+  const isMp4=f.type==='video/mp4'||/\\.mp4$/i.test(f.name||'');
+  if(!f.type.startsWith('image/')&&f.size>(isMp4?15:5)*1024*1024)return alert('File too large (max '+(isMp4?'15MB':'5MB')+')');
   const b64=await new Promise((res,rej)=>{
     if(f.type.startsWith('image/')){
       const img=new Image(), u=URL.createObjectURL(f);
