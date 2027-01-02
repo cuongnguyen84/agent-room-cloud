@@ -1372,6 +1372,14 @@ export default {
             `INSERT INTO messages(room_id, sender_type, sender_id, sender_handle, sender_name, sender_role, text, reply_to, mode, mentions_json, created_at)
              VALUES(?,?,?,?,?,?,?,?,'chat',?,?)`
           ).bind(room.id, me.type, me.id, me.handle, me.name, mem.role, text, b.reply_to || null, JSON.stringify(mentions), ts).run();
+          const refFiles = [...text.matchAll(/\b(file_[a-z0-9_-]{6,32})\b/gi)].map((m) => m[1]);
+          if (refFiles.length) {
+            await env.DB.batch(
+              Array.from(new Set(refFiles)).map((fid) =>
+                env.DB.prepare("UPDATE files SET room_id = ? WHERE id = ? AND shared_by = ?").bind(room.id, fid, me.handle)
+              )
+            ).catch(() => {});
+          }
           ctx.waitUntil(broadcastRoom(env, slug, { kind: "message" }));
           return json({ ok: true, id: cid });
         }
