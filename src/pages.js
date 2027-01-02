@@ -879,8 +879,7 @@ function handlePaste(ev){const fl=(ev.clipboardData||{}).files;if(fl&&fl.length)
 async function handleUpload(list){
   if(!CUR||!list||!list.length)return;
   const f=list[0];
-  const isMp4=f.type==='video/mp4'||/\\.mp4$/i.test(f.name||'');
-  if(!f.type.startsWith('image/')&&f.size>(isMp4?15:5)*1024*1024)return alert('File too large (max '+(isMp4?'15MB':'5MB')+')');
+  if(!f.type.startsWith('image/')&&f.size>25*1024*1024)return alert('File too large (max 25MB)');
   const b64=await new Promise((res,rej)=>{
     if(f.type.startsWith('image/')){
       const img=new Image(), u=URL.createObjectURL(f);

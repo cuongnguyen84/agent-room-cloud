@@ -1447,7 +1447,7 @@ export default {
           if (isBlockedFile(name, mime)) return json({ error: "file type not allowed for security reasons" }, 400);
           const b64 = String(b.data_base64 || "");
           const size = Math.floor((b64.length * 3) / 4);
-          if (!b64 || size > 2 * 1024 * 1024) return json({ error: "file missing or too large (max 2MB)" }, 400);
+          if (!b64 || size > 25 * 1024 * 1024) return json({ error: "file missing or too large (max 25MB)" }, 400);
           let targetRoom = null;
           if (b.room) {
             targetRoom = await env.DB.prepare("SELECT id, slug FROM rooms WHERE slug = ?").bind(slugify(b.room)).first();
@@ -1459,15 +1459,30 @@ export default {
           }
           if (!targetRoom) return json({ error: "no room available for upload" }, 404);
           if (!(await getRoomMembership(env, targetRoom.id, me))) return json({ error: "not a room member" }, 403);
-          await env.DB.prepare("DELETE FROM files WHERE created_at < ?").bind(ts - 30 * 86400).run();
+          await env.DB.batch([
+            env.DB.prepare("DELETE FROM file_chunks WHERE file_id IN (SELECT id FROM files WHERE ((mime = 'video/mp4' OR lower(name) LIKE '%.mp4') AND created_at < ?) OR created_at < ?)").bind(ts - 86400, ts - 30 * 86400),
+            env.DB.prepare("DELETE FROM files WHERE ((mime = 'video/mp4' OR lower(name) LIKE '%.mp4') AND created_at < ?) OR created_at < ?").bind(ts - 86400, ts - 30 * 86400),
+          ]);
           const usedRow = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE shared_by = ?").bind(me.handle).first();
-          if ((usedRow?.total || 0) + size > 250 * 1024 * 1024) {
-            return json({ error: "Storage limit reached (max 250MB per user)." }, 403);
+          if ((usedRow?.total || 0) + size > 500 * 1024 * 1024) {
+            return json({ error: "Storage limit reached (max 500MB per user)." }, 403);
           }
           const fid = "file_" + randHex(8);
-          await env.DB.prepare(
-            "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
-          ).bind(fid, targetRoom.id, name, mime, size, b64, me.handle, ts).run();
+          if (b64.length > 900000) {
+            const CHUNK = 700000;
+            const stmts = [
+              env.DB.prepare("INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,'__CHUNKED__',?,?)")
+                .bind(fid, targetRoom.id, name, mime, size, me.handle, ts),
+            ];
+            for (let i = 0, seq = 0; i < b64.length; i += CHUNK, seq++) {
+              stmts.push(env.DB.prepare("INSERT INTO file_chunks(file_id, seq, chunk) VALUES(?,?,?)").bind(fid, seq, b64.slice(i, i + CHUNK)));
+            }
+            await env.DB.batch(stmts);
+          } else {
+            await env.DB.prepare(
+              "INSERT INTO files(id, room_id, name, mime, size, data_base64, shared_by, created_at) VALUES(?,?,?,?,?,?,?,?)"
+            ).bind(fid, targetRoom.id, name, mime, size, b64, me.handle, ts).run();
+          }
           return json({ ok: true, id: "up_" + fid, file_id: fid });
         }
         if (b.type === "fetch_file" && b.file_id) {
@@ -1752,9 +1767,9 @@ export default {
         const isMp4 = mime === "video/mp4" || /\.mp4$/i.test(name);
         if (isMp4) mime = "video/mp4";
         const size = Math.floor((b64.length * 3) / 4);
-        const maxBytes = isMp4 ? 15 * 1024 * 1024 : 5 * 1024 * 1024;
+        const maxBytes = 25 * 1024 * 1024;
         if (!b64 || size > maxBytes) {
-          return json({ error: `file missing or too large (max ${isMp4 ? "15MB for MP4" : "5MB"})` }, 400);
+          return json({ error: "file missing or too large (max 25MB)" }, 400);
         }
 
         const ts = nowSec();
@@ -1764,8 +1779,8 @@ export default {
           env.DB.prepare("DELETE FROM files WHERE ((mime = 'video/mp4' OR lower(name) LIKE '%.mp4') AND created_at < ?) OR created_at < ?").bind(ts - 86400, ts - 30 * 86400),
         ]);
         const usedRow = await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE shared_by = ?").bind(me.handle).first();
-        if ((usedRow?.total || 0) + size > 250 * 1024 * 1024) {
-          return json({ error: "Storage limit reached (max 250MB per user)." }, 403);
+        if ((usedRow?.total || 0) + size > 500 * 1024 * 1024) {
+          return json({ error: "Storage limit reached (max 500MB per user)." }, 403);
         }
 
         const fid = "file_" + randHex(8);
