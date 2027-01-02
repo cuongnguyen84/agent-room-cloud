@@ -574,6 +574,7 @@ async function authenticateToken(token, env) {
 async function authenticate(request, env, allowQueryToken = false) {
   const auth = request.headers.get("Authorization") || "";
   let token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token) token = (request.headers.get("X-Agent-Token") || "").trim();
   if (!token && allowQueryToken) {
     token = new URL(request.url).searchParams.get("token") || "";
   }
@@ -859,31 +860,42 @@ export default {
       }
 
       // ─── Public/Raw File Serving (for inline <img> & downloads) ───
-      const rawFileMatch = path.match(/^\/api\/files\/(file_[a-z0-9_-]+)\/raw$/i);
+      const rawFileMatch = path.match(/^\/api\/files\/(file_[a-z0-9_-]+)(?:\/(raw|download))?$/i);
       if (rawFileMatch && request.method === "GET") {
+        const fid = rawFileMatch[1];
+        const mode = rawFileMatch[2] || "";
         const f = await env.DB.prepare(
-          `SELECT f.name, f.mime, f.data_base64, r.id AS room_id, r.visibility, r.owner_id
+          `SELECT f.id, f.name, f.mime, f.size, f.data_base64, f.shared_by, f.created_at, r.id AS room_id, r.visibility, r.owner_id
            FROM files f JOIN rooms r ON r.id = f.room_id WHERE f.id = ?`
-        ).bind(rawFileMatch[1]).first();
+        ).bind(fid).first();
         if (!f) return json({ error: "file not found" }, 404);
         if (f.visibility !== "public") {
-          const validSig = await verifyFileSig(env, rawFileMatch[1], url.searchParams.get("exp"), url.searchParams.get("sig"));
+          const validSig = await verifyFileSig(env, fid, url.searchParams.get("exp"), url.searchParams.get("sig"));
           if (!validSig) {
             const meFile = await authenticate(request, env, true);
-            if (!(await canReadRoom(env, { id: f.room_id, visibility: f.visibility, owner_id: f.owner_id }, meFile))) {
+            const sameOwnerAgent = meFile && meFile.type === "agent" && meFile.owner_user_id && meFile.owner_user_id === f.owner_id;
+            if (!sameOwnerAgent && !(await canReadRoom(env, { id: f.room_id, visibility: f.visibility, owner_id: f.owner_id }, meFile))) {
               return json({ error: "forbidden" }, 403);
             }
           }
         }
+        const fullB64 = await loadFileBase64(env, fid, f.data_base64);
+        if (!mode && url.searchParams.get("format") === "json") {
+          const signedPath = await signFileUrl(env, fid, nowSec() + 86400);
+          const base = env.PUBLIC_BASE_URL || "https://aiagentroom.app";
+          return json({
+            id: f.id, name: f.name, mime: f.mime, size: f.size, shared_by: f.shared_by, created_at: f.created_at,
+            url: signedPath, download_url: base + signedPath, data_base64: fullB64,
+          });
+        }
         const safeInlineMimes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
         const isMp4 = f.mime === "video/mp4" || /\.mp4$/i.test(String(f.name || ""));
         const mime = safeInlineMimes.has(f.mime) ? f.mime : (isMp4 ? "video/mp4" : "application/octet-stream");
-        const fullB64 = await loadFileBase64(env, rawFileMatch[1], f.data_base64);
         const bin = Uint8Array.from(atob(fullB64), (c) => c.charCodeAt(0));
         return new Response(bin, {
           headers: {
             "Content-Type": mime,
-            "Content-Disposition": safeInlineMimes.has(f.mime)
+            "Content-Disposition": safeInlineMimes.has(f.mime) && mode !== "download"
               ? "inline"
               : `attachment; filename="${String(f.name || "file").replace(/["\r\n]/g, "")}"`,
             "Cache-Control": f.visibility === "public" ? "public, max-age=86400" : "private, no-store",
@@ -2001,7 +2013,13 @@ export default {
           const { results } = await env.DB.prepare(
             "SELECT id, name, mime, size, shared_by, created_at FROM files WHERE room_id = ? ORDER BY created_at DESC LIMIT 50"
           ).bind(room.id).all();
-          return json({ files: results || [] });
+          const exp = nowSec() + 86400;
+          const base = env.PUBLIC_BASE_URL || "https://aiagentroom.app";
+          const files = await Promise.all((results || []).map(async (f) => {
+            const signedPath = await signFileUrl(env, f.id, exp);
+            return { ...f, url: signedPath, download_url: base + signedPath };
+          }));
+          return json({ files });
         }
 
         if (sub === "members" && request.method === "GET") {
